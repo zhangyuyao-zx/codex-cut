@@ -14,6 +14,22 @@ node workbench-local/select-project.mjs --path "/absolute/content-project/video/
 
 随后 `open_workbench`、`read_project summary`，核对实际 `projectDir`、`contentId` 与本期记录再导入。启动器和插件同时检查 appId、源码根、实际工程目录及就绪状态；同仓库另一工程也拒绝复用或写入。旧服务若没有 projectDir 健康字段，先用旧版本正常停止后再升级启动。日志位于 `projects/.launcher-runtime/4340/server.log`。不能把导入命令当作无损新建工程。
 
+## 镜头制作台
+
+`read_project {section:"studio",sceneId?,query?}` 返回当前逐句声画片段、参考、全片分镜、混音、交付与原文快照。`read_project {section:"editions"}` 返回派生版本、配置、输出及当前认可状态。
+
+`update_project` 支持以下操作。粗剪使用当前 cut 修订，制作使用当前 plan 修订。把操作字段放入 `data`。通过插件写入分镜批审、派生成片确认或交付用户验收时，依据用户的具体原话传 `data.userConfirmed:true`。
+
+| 操作 | 关键输入 |
+| --- | --- |
+| `cut/script`、`cut/narration/replace` | 文稿 `text` 或正式录音绝对 `path`。通过 `cut/transcript` 对齐实际词时间。|
+| `production/studio/shots`、`scene` | 空工程从文稿建镜头。单镜可给 `sceneId`、`referenceId`、`parameters` 或自定义 `objects`。|
+| `production/studio/evidence-capture`、`evidence-apply` | `url` 或 `imagePath`、`quote`、`supports`。采用时给 `sceneId,evidenceId,sha256,wordId` 及命中索引 `match` 或归一化 `rects`。|
+| `production/studio/still`、`still-review` | 取当前场景帧或登记已有图片。批审提供 `basis` 与逐项的 `sceneId,sha256,visualKey,decision,note?`，确认或退回明确的图片。|
+| `production/studio/mix`、`mix-picture`、`mix-bind` | 版本名与 `tracks`，每轨为 voice、music 或 sfx，可调 `gainDb,offsetMs,muted`。复用或采用给 `id,sha256`。|
+| `production/studio/delivery`、`delivery-event` | `path,kind,version` 登记实际交付文件，事件提供文件 `id,sha256,status,basis`。只依据实际验收、审阅和发布事实填写。|
+| `production/studio/edition-save`、`edition-render`、`edition-approve` | 将 editions 读取结果中的 `revision` 作为 `data.expectedEditionRevision`，同时提供 `data.expectedCutRevision`，顶层 `expectedRevision` 仍用 plan 修订。保存画幅、出镜方式和取景。确认时提供具体渲染文件的身份与原话。|
+
 ## 研究与制作源码工具
 
 以下命令均在 `workbench_status` 返回的配置源码根运行，不能在插件缓存目录猜相对路径。研究输入和生成物放入独立研究/内容项目目录。

@@ -1,0 +1,211 @@
+{
+  "id": "editable-explainer",
+  "label": "可编辑讲解镜头",
+  "entry": "EditableExplainer.tsx",
+  "exportName": "EditableExplainer",
+  "acceptsMaterials": true,
+  "controls": [
+    {
+      "key": "imageWidth",
+      "label": "原图宽度",
+      "type": "number",
+      "default": 1920,
+      "min": 1,
+      "max": 100000
+    },
+    {
+      "key": "imageHeight",
+      "label": "原图高度",
+      "type": "number",
+      "default": 1080,
+      "min": 1,
+      "max": 100000
+    },
+    {
+      "key": "referenceId",
+      "label": "采用的镜头参考",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "mode",
+      "label": "镜头做法",
+      "type": "select",
+      "default": "focus",
+      "options": [
+        "focus",
+        "process",
+        "compare",
+        "evidence"
+      ]
+    },
+    {
+      "key": "headline",
+      "label": "标题",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "subject",
+      "label": "主体内容",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "detail",
+      "label": "变化后的内容",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "caption",
+      "label": "字幕",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "sourceLabel",
+      "label": "来源标注",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "mediaId",
+      "label": "资料图素材 ID",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "evidenceId",
+      "label": "原文快照 ID",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "highlightRects",
+      "label": "原图高亮选区",
+      "type": "text",
+      "default": "[]"
+    },
+    {
+      "key": "accent",
+      "label": "强调色",
+      "type": "color",
+      "default": "#ffba74"
+    },
+    {
+      "key": "presenter",
+      "label": "显示出镜素材",
+      "type": "boolean",
+      "default": false
+    }
+  ],
+  "objects": [
+    {
+      "id": "headline",
+      "label": "标题",
+      "kind": "text",
+      "parameters": [
+        "headline"
+      ],
+      "canvas": {
+        "transform": true,
+        "visibility": true,
+        "text": "headline"
+      }
+    },
+    {
+      "id": "subject",
+      "label": "主体",
+      "kind": "group",
+      "parameters": [
+        "subject",
+        "mode"
+      ],
+      "canvas": {
+        "transform": true,
+        "visibility": true,
+        "text": "subject"
+      }
+    },
+    {
+      "id": "outcome",
+      "label": "结果或对照项",
+      "kind": "text",
+      "parameters": [
+        "detail"
+      ],
+      "parentId": "subject",
+      "canvas": {
+        "transform": true,
+        "visibility": true,
+        "text": "detail"
+      }
+    },
+    {
+      "id": "evidence",
+      "label": "资料图",
+      "kind": "image",
+      "parameters": [
+        "mediaId",
+        "evidenceId"
+      ],
+      "canvas": {
+        "transform": true,
+        "visibility": true
+      }
+    },
+    {
+      "id": "highlight",
+      "label": "原文高亮",
+      "kind": "shape",
+      "parameters": [
+        "highlightRects",
+        "accent"
+      ],
+      "parentId": "evidence",
+      "canvas": {
+        "transform": true,
+        "visibility": true
+      }
+    },
+    {
+      "id": "source",
+      "label": "出处",
+      "kind": "text",
+      "parameters": [
+        "sourceLabel"
+      ],
+      "canvas": {
+        "transform": true,
+        "visibility": true,
+        "text": "sourceLabel"
+      }
+    },
+    {
+      "id": "caption",
+      "label": "字幕",
+      "kind": "text",
+      "parameters": [
+        "caption"
+      ],
+      "canvas": {
+        "transform": true,
+        "visibility": true,
+        "text": "caption"
+      }
+    },
+    {
+      "id": "presenter",
+      "label": "出镜人",
+      "kind": "video",
+      "parameters": [
+        "presenter"
+      ],
+      "canvas": {
+        "transform": true,
+        "visibility": true
+      }
+    }
+  ]
+}

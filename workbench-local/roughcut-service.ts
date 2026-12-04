@@ -1,3 +1,4 @@
+import {nativeInputSchema, draftScript, scaleNativeInput, alignNativeTranscript, sentenceIndex, type NativeInput} from './native-input';
 import {runtimeCommand} from "./runtime-paths";
 import {randomUUID, createHash} from 'node:crypto';
 import {constants} from 'node:fs';
@@ -53,6 +54,7 @@ export interface RoughcutPreview {
 }
 
 export interface RoughcutState {
+  input?: NativeInput;
   timeline?: CutTimeline;
   revision: number;
   asset: RoughcutAsset | null;
@@ -97,6 +99,8 @@ export interface RoughcutServiceOptions {
 
 export interface RoughcutService {
   get(): Promise<RoughcutState>;
+  createScript(expectedRevision:number,text:string):Promise<RoughcutState>;
+  replaceNarration(expectedRevision:number,filePath:string,displayName?:string):Promise<RoughcutState>;
   verifyPreview(expectedRevision: number): Promise<void>;
   importFile(filePath: string, displayName?: string, appendAtRevision?: number): Promise<RoughcutState>;
   setClips(expectedRevision: number, clips: readonly TimelineClip[]): Promise<RoughcutState>;
@@ -130,6 +134,8 @@ export class RoughcutServiceError extends Error {
 }
 
 interface HistoryEntry {
+  input?: NativeInput;
+  replacement?: {asset:RoughcutAsset|null;files:StoredFiles|null;preview:RoughcutPreview|null};
   timeline?: CutTimeline;
   words: TranscriptWord[];
   ranges: TimeRange[];
@@ -318,6 +324,7 @@ function parseState(value: unknown): RoughcutState {
   if (asset !== null) validateRoughcutRanges(ranges, asset.durationMs);
   return {
     revision,
+    ...(value.input === undefined ? {} : {input:nativeInputSchema.parse(value.input)}),
     asset,
     words,
     ranges,
@@ -342,11 +349,21 @@ function parseFiles(value: unknown, state: RoughcutState): StoredFiles | null {
   return {sourceFileName, proxyFileName};
 }
 
+function parseReplacement(value:unknown):NonNullable<HistoryEntry['replacement']>{
+  if(!isRecord(value))throw invalidState('Invalid replacement history');
+  const asset=parseAsset(value.asset),preview=parsePreview(value.preview);
+  const files=value.files===null?null:isRecord(value.files)?{sourceFileName:ensureFileName(value.files.sourceFileName,'source'),proxyFileName:ensureFileName(value.files.proxyFileName,'proxy')}:null;
+  if(!!asset!==!!files)throw invalidState('Invalid replacement history files');
+  return{asset,preview,files};
+}
+
 function parseHistory(value: unknown): HistoryEntry[] {
   if (!Array.isArray(value)) throw invalidState('Persisted roughcut history must be an array');
   return value.map((item, index) => {
     if (!isRecord(item)) throw invalidState(`History entry ${index} must be an object`);
     return {
+      ...(item.input===undefined?{}:{input:nativeInputSchema.parse(item.input)}),
+      ...(item.replacement===undefined?{}:{replacement:parseReplacement(item.replacement)}),
       words: parseWords(item.words, 'INVALID_STATE'),
       ranges: parseRanges(item.ranges, 'INVALID_STATE'),
       ...(item.timeline === undefined ? {} : {timeline: cutTimelineSchema.parse(item.timeline)}),
@@ -454,8 +471,8 @@ function validateProbeResult(value: MediaProbeResult): MediaProbeResult {
   if (!isNonNegativeTime(value.durationMs) || value.durationMs <= 0) {
     throw new RoughcutServiceError('MEDIA_PROBE_FAILED', '媒体时长必须是正数毫秒');
   }
-  if (value.hasVideo !== true) {
-    throw new RoughcutServiceError('MEDIA_PROBE_FAILED', '素材必须包含视频流');
+  if (value.hasVideo !== true && value.hasAudio !== true) {
+    throw new RoughcutServiceError('MEDIA_PROBE_FAILED', '素材必须包含视频或音频流');
   }
   return value;
 }
@@ -546,6 +563,7 @@ function defaultInitialEnvelope(): StoredEnvelope {
 
 function historyEntry(state: RoughcutState): HistoryEntry {
   return {words: clone(state.words), ranges: clone(state.ranges),
+    ...(state.input?{input:clone(state.input)}:{}),
     ...(state.timeline ? {timeline: clone(state.timeline)} : {})};
 }
 
@@ -703,16 +721,35 @@ class RoughcutServiceImpl implements RoughcutService {
     return timelineFor(envelope, frames);
   }
 
-  public async importFile(filePath: string, displayName?: string, appendAtRevision?: number): Promise<RoughcutState> {
+  public async createScript(expectedRevision:number,text:string):Promise<RoughcutState>{
+    let draft:ReturnType<typeof draftScript>;
+    try{draft=draftScript(text);}catch(error){throw new RoughcutServiceError('INVALID_TRANSCRIPT',formatError(error));}
+    const before=await this.get();this.assertExpectedRevision(before,expectedRevision);this.assertNotBusy(before);
+    if(before.asset)throw invalidState('文稿入口只用于空工程，请先新建独立工程');
+    const file=path.join(this.directory,`.draft-${randomUUID()}.wav`);
+    try{
+      await this.runFfmpeg(['-y','-v','error','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t',formatSeconds(draft.durationMs),'-c:a','pcm_s16le',file]);
+      return await this.importMedia(file,'文稿估时',undefined,{expectedRevision,draft});
+    }finally{await unlink(file).catch(()=>undefined);}
+  }
+  public async replaceNarration(expectedRevision:number,filePath:string,displayName?:string):Promise<RoughcutState>{return this.importMedia(filePath,displayName,undefined,{expectedRevision,replaceNarration:true});}
+  public async importFile(filePath:string,displayName?:string,appendAtRevision?:number):Promise<RoughcutState>{return this.importMedia(filePath,displayName,appendAtRevision);}
+  private async importMedia(filePath: string, displayName?: string, appendAtRevision?: number, native?:{expectedRevision:number;replaceNarration?:boolean;draft?:ReturnType<typeof draftScript>}): Promise<RoughcutState> {
     const sourcePath = path.resolve(filePath);
     await this.assertRegularFile(sourcePath);
     const name = displayName === undefined || displayName.length === 0 ? path.basename(sourcePath) : displayName;
     if (name.length > 200) throw new RoughcutServiceError('INVALID_STATE', 'Asset name is too long');
 
+    let importRevision:number;
     await runSerialized(this.directory, async () => {
       const envelope = await this.loadEnvelopeLocked();
       this.assertNotBusy(envelope.state);
+      importRevision=envelope.state.revision;
       if (appendAtRevision !== undefined) this.assertExpectedRevision(envelope.state, appendAtRevision);
+      if(native){this.assertExpectedRevision(envelope.state,native.expectedRevision);
+        if(native.replaceNarration&&(!envelope.state.asset||!envelope.state.input||envelope.state.input.mode==='video'||envelope.state.timeline))throw invalidState('仅单源文稿或旁白工程可替换正式声音');
+        if(native.draft&&envelope.state.asset)throw invalidState('请先新建空工程');}
+      if(appendAtRevision!==undefined&&envelope.state.input?.mode==='script')throw invalidState('文稿工程请使用替换正式声音入口');
       if (envelope.state.asset !== null) await this.persistImportBackup(envelope);
       const busyState: RoughcutState = clearError({...envelope.state, busy: true});
       await this.persist({...envelope, state: busyState});
@@ -730,6 +767,7 @@ class RoughcutServiceImpl implements RoughcutService {
       let probe: MediaProbeResult;
       try {
         probe = validateProbeResult(await this.probeMedia(copiedSourcePath));
+        if(native?.replaceNarration&&!probe.hasAudio)throw invalidState('正式录音必须包含音轨');
       } catch (error) {
         if (error instanceof RoughcutServiceError && error.code === 'MEDIA_PROBE_FAILED') throw error;
         throw probeError(error);
@@ -742,9 +780,10 @@ class RoughcutServiceImpl implements RoughcutService {
           'error',
           '-i',
           copiedSourcePath,
+          ...(!probe.hasVideo ? ['-f','lavfi','-i','color=c=black:s=1280x720:r=30'] : []),
           ...(probe.hasAudio ? [] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']),
           '-map',
-          '0:v:0',
+          probe.hasVideo ? '0:v:0' : '1:v:0',
           '-map',
           probe.hasAudio ? '0:a:0' : '1:a:0',
           '-vf',
@@ -758,6 +797,7 @@ class RoughcutServiceImpl implements RoughcutService {
           '-b:a',
           '128k',
           ...(!probe.hasAudio ? ['-shortest'] : []),
+          ...(!probe.hasVideo ? ['-t',formatSeconds(Math.ceil(probe.durationMs*30/1000)*1000/30)] : []),
           '-movflags',
           '+faststart',
           temporaryProxyPath,
@@ -768,17 +808,20 @@ class RoughcutServiceImpl implements RoughcutService {
         await unlink(temporaryProxyPath).catch(() => undefined);
       }
 
-      const proxyProbe = await this.probeMedia(proxyPath);
-      const proxyFrames = proxyProbe.videoFrames ?? Math.floor(probe.durationMs * 30 / 1000);
+      const proxyProbe = validateProbeResult(await this.probeMedia(proxyPath));
+      if(!proxyProbe.hasVideo)throw invalidState('生成的代理缺少画面流');
+      const proxyFrames = proxyProbe.videoFrames ?? (probe.hasVideo ? Math.floor(probe.durationMs * 30 / 1000) : Math.ceil(probe.durationMs * 30 / 1000));
       const finalState = await runSerialized(this.directory, async () => {
         const envelope = await this.loadEnvelopeLocked();
         if (!envelope.state.busy) throw new RoughcutServiceError('BUSY', 'Import task state changed before completion');
+        this.assertExpectedRevision(envelope.state,importRevision!);
         const asset: RoughcutAsset = {name, durationMs: proxyFrames * 1000 / 30, url: mediaUrl(proxyFileName!),
           ...(proxyProbe.videoFrames ? {durationFrames: proxyFrames} : {})};
         const nextState: RoughcutState = {
           revision: nextRevision(envelope.state.revision),
           asset,
-          words: [],
+          words: native?.draft?.words??[],
+          input: native?.draft?.input??{mode:probe.hasVideo?'video':'narration',timing:'verified',lineageId:randomUUID(),linkedSourceUrls:[],sentences:[]},
           ranges: snapRangesToFrames([{startMs: 0, endMs: asset.durationMs}]),
           preview: null,
           busy: false,
@@ -801,6 +844,12 @@ class RoughcutServiceImpl implements RoughcutService {
           await this.persist({...envelope, state: appended,
             history: [...envelope.history, historyEntry(envelope.state)]});
           return appended;
+        }
+        if(native?.replaceNarration){
+          const old=envelope.state,scaled=scaleNativeInput(old.input!,old.words,asset.durationMs,old.asset!.durationMs);
+          nextState.ranges=snapRangesToFrames(old.ranges.map(r=>({startMs:r.startMs*asset.durationMs/old.asset!.durationMs,endMs:r.endMs*asset.durationMs/old.asset!.durationMs})));
+          nextState.words=scaled.words;nextState.input={...scaled.input,linkedSourceUrls:[...new Set([...old.input!.linkedSourceUrls,old.asset!.url])]};
+          nextEnvelope.history=[...envelope.history,{...historyEntry(old),replacement:{asset:old.asset,files:envelope.files,preview:old.preview}}];
         }
         await this.persist(nextEnvelope);
         return nextState;
@@ -869,11 +918,18 @@ class RoughcutServiceImpl implements RoughcutService {
       this.assertExpectedRevision(envelope.state, expectedRevision);
       this.assertNotBusy(envelope.state);
       if (envelope.state.timeline) throw invalidState('多素材工程请指定素材后更新转写');
-      const parsedWords = validateWordsForAsset(words, envelope.state.asset);
+      const actualWords = validateWordsForAsset(words, envelope.state.asset);
+      const input=envelope.state.input;
+      const aligned=input?.sentences.length?alignNativeTranscript(input,envelope.state.words,actualWords):input&&input.mode==='narration'?{words:actualWords,input:{...input,sentences:sentenceIndex(actualWords),timing:'verified' as const,realignmentRequired:undefined}}:undefined;
+      const textEdit=actualWords.length===envelope.state.words.length&&actualWords.some((w,i)=>w.text!==envelope.state.words[i].text)&&actualWords.every((w,i)=>{const old=envelope.state.words[i];return w.id===old.id&&w.startMs===old.startMs&&w.endMs===old.endMs;});
+      if(aligned&&input&&textEdit){const byId=new Map(actualWords.map(w=>[w.id,w]));aligned.words=actualWords;aligned.input={...input,sentences:input.sentences.map(sentence=>({...sentence,text:sentence.wordIds.map(id=>byId.get(id)?.text??'').join('')}))};}
+      if(aligned&&input?.mode==='script')aligned.input.timing='estimated';
+      const parsedWords=aligned?.words??actualWords;
       const nextState: RoughcutState = clearError({
         ...envelope.state,
         revision: nextRevision(envelope.state.revision),
         words: parsedWords,
+        ...(aligned?{input:aligned.input}:{}),
       });
       const nextEnvelope: StoredEnvelope = {
         ...envelope,
@@ -923,11 +979,14 @@ class RoughcutServiceImpl implements RoughcutService {
         words: clone(target.words),
         ranges: clone(target.ranges),
         timeline: target.timeline ? clone(target.timeline) : undefined,
+        input: target.input?clone(target.input):undefined,
+        ...(target.replacement?{asset:target.replacement.asset,preview:target.replacement.preview}:{}),
       });
       const nextEnvelope: StoredEnvelope = {
         ...envelope,
         state: nextState,
         history: envelope.history.slice(0, -1),
+        ...(target.replacement?{files:target.replacement.files}:{}),
       };
       await this.persist(nextEnvelope);
       return clone(nextState);

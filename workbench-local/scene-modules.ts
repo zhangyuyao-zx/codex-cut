@@ -782,6 +782,7 @@ export function createSceneModules(root: string, external?: ExternalSceneModules
 } = {}): SceneModules {
   type CacheEntry = {detail: SceneModuleDetail; files: ReturnType<typeof observeNativeSceneFiles>; runtimeIdentity: string};
   const cache = new Map<string, CacheEntry>();
+  let catalogCapacity = 128;
   const inFlight = new Map<string, Promise<SceneModuleDetail>>();
   const notify = (entry: CacheEntry) => {
     for (const file of entry.files.paths()) options.onDependency?.(file);
@@ -854,7 +855,7 @@ export function createSceneModules(root: string, external?: ExternalSceneModules
     // request rebuilds it, and failures never become successful cache entries.
     if (files.unchanged()) {
       cache.set(id, entry);
-      if (cache.size > 128) cache.delete(cache.keys().next().value!);
+      if (cache.size > catalogCapacity) cache.delete(cache.keys().next().value!);
     }
     return result;
   }
@@ -894,7 +895,13 @@ export function createSceneModules(root: string, external?: ExternalSceneModules
       .sort((left, right) => left.localeCompare(right));
     const modules: SceneModuleDetail[] = [...provided];
     const providedIds = new Set(provided.map(module => module.id));
-    for (const id of manifestIds) if (!providedIds.has(id)) modules.push(await detail(id));
+    const nativeIds = manifestIds.filter(id => !providedIds.has(id));
+    const currentIds = new Set(nativeIds);
+    catalogCapacity = Math.max(128, nativeIds.length);
+    for (const id of cache.keys()) if (!currentIds.has(id)) cache.delete(id);
+    for (let offset = 0; offset < nativeIds.length; offset += 8) {
+      modules.push(...await Promise.all(nativeIds.slice(offset, offset + 8).map(detail)));
+    }
     return modules;
   }
 

@@ -17,6 +17,7 @@ import {creativeRuntimeAliases} from './creative-runtime-dependencies';
 import {createPreviewInvalidator} from './vite-preview-invalidation';
 import {canonicalPath, projectDirectory, assertProjectStorage} from './project-location.mjs';
 const root = canonicalPath(process.cwd()),
+  version = (await readFile(resolve(root,"workbench-local/VERSION"),"utf8")).trim(),
   dir = projectDirectory(root),
   media = resolve(dir, "media");
 const contentIdentity = assertProjectStorage(dir);
@@ -33,12 +34,12 @@ const app = express(),
 // Acquire exclusive ownership before recovering a previous process's task state.
 let ready = false, stopping = false;
 app.get("/api/health", (_req, res) => res.status(ready ? 200 : 503).json({
-  appId: "codex-local-video-workbench", root, projectDir:dir, contentId:contentIdentity?.contentId??null, projectName:contentIdentity?.name??null, pid: process.pid, ready, productionAuthoringGateVersion: AUTHORING_GATE_VERSION,
+  appId: "codex-local-video-workbench", root, projectDir:dir, contentId:contentIdentity?.contentId??null, projectName:contentIdentity?.name??null, pid: process.pid, ready, version,studioWorkflowVersion:1, productionAuthoringGateVersion: AUTHORING_GATE_VERSION,
 }));
 app.use((_req, res, next) =>
   ready ? next() : res.status(503).json({ error: "工作台正在启动或停止，请稍后重新打开" }),
 );
-let listener: ReturnType<typeof app.listen>;
+let listener!: ReturnType<typeof app.listen>;
 await new Promise<void>((done, reject) => {
   listener = app.listen(port, "127.0.0.1", (error) =>
     error ? reject(error) : done(),
@@ -243,8 +244,8 @@ const vite = await createServer({
   configFile: false,
   root: resolve(root, "workbench-local"),
   // Scene updates are versioned through the editor event stream. Vite's
-  // whole-page HMR would discard drafts; a second directory watcher is redundant.
-  server: { middlewareMode: true, hmr: false, ws: false, watch: null, fs: {allow:[root]} },
+  // watcher stays disabled to protect drafts. Its browser client shares our local listener.
+  server: { middlewareMode: true, hmr:{server:listener,clientPort:port,overlay:false}, watch: null, fs: {allow:[root]} },
   appType: "spa",
 });
 production.setSourceInvalidator(createPreviewInvalidator(vite,root));

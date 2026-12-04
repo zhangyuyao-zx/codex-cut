@@ -70,9 +70,9 @@ export class SegmentReviewStore {
     }
   }
   async get() {await this.queue; return this.load();}
-  private change(fn: (state: Ledger) => void) {
+  private change(fn: (state: Ledger) => void | false) {
     const work = this.queue.then(async () => {
-      const state = await this.load(); fn(state);
+      const state = await this.load(); if (fn(state) === false) return;
       await mkdir(dirname(this.file), {recursive: true});
       const temp = this.file + '.' + randomUUID() + '.tmp';
       await writeFile(temp, JSON.stringify(state, null, 2));
@@ -87,7 +87,7 @@ export class SegmentReviewStore {
       if (i >= 0) {
         if (state.renders[i].status === 'done') {
           if (JSON.stringify(state.renders[i]) !== JSON.stringify(snapshot)) throw Error('已完成段落不可覆盖');
-          return;
+          return false;
         }
         state.renders[i] = snapshot;
       } else state.renders.push(snapshot);
@@ -102,7 +102,9 @@ export class SegmentReviewStore {
   }
   recover() {
     return this.change(state => {
-      for (const r of state.renders) if (['rendering', 'cancelling'].includes(r.status)) {
+      const interrupted=state.renders.filter(r=>['rendering','cancelling'].includes(r.status));
+      if(!interrupted.length)return false;
+      for (const r of interrupted) {
         r.status = 'failed'; r.error = '上次渲染已中断，可重新制作；已确认版本仍保留。';
       }
     });

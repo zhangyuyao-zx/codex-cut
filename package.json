@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node workbench-local/launcher.mjs start",
+    "setup:evidence": "npm ci --prefix tools/evidence-capture",
     "stop": "node workbench-local/launcher.mjs stop",
     "status": "node workbench-local/launcher.mjs status",
     "dev": "tsx workbench-local/server.ts",

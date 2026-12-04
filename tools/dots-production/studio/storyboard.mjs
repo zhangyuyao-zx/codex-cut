@@ -27,6 +27,7 @@ export async function storyboardStatus({book,plan,sceneId,digest,resolveFile}){
   if(frame.visualKey!==visualKey)throw Error('素材、文字或静态设计已变化，需要更新本段图片并重新确认');
   if(await digest(resolveFile(frame.file))!==frame.sha256)throw Error('已送审图片被修改或丢失，需要重新送审');
   const a=frame.approval;
+  if(!a&&frame.revisionRequest)return {status:'revise',approved:false,reason:frame.revisionRequest.note};
   if(!a)return {status:'pending',approved:false,reason:'静态图等待用户明确确认；可以与其他段落一起送审'};
   if(a.kind!=='user'||a.sceneId!==sceneId||a.sha256!==frame.sha256||a.visualKey!==visualKey||!text(a.basis)||!Number.isFinite(Date.parse(a.at)))throw Error('静态图确认与当前段落/图片不匹配');
   return {status:'approved',approved:true,reason:'本段静态图已确认，可推进动画；带声样片仍需单独审阅'};

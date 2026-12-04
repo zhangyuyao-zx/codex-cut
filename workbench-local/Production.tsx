@@ -9,6 +9,8 @@ import { LegacyProgramPreview } from "./LegacyProgramPreview";
 import { SaveAnimation } from "./AnimationTemplates";
 import {productionContextIdentityMatches, scenePreviewReadiness} from "./preview-readiness";
 import {FilmStoryboard} from './FilmStoryboard';
+import {StudioWorkspace} from './StudioWorkspace';
+import {EditionPanel} from './EditionPanel';
 import {StyleCoverage} from './StyleCoverage';
 import {sceneEntry,completedReview,type ReviewRequest} from './review-navigation';
 import type {PlayerRef} from '@remotion/player';
@@ -853,6 +855,7 @@ export function Production({
           )}
         </div>
         </details>
+        {data.capabilities?.studioEditing&&<StudioWorkspace api={api} token={token} data={data} selected={selected} disabled={dirty||busy||rendering} onRefresh={refresh} editions={<EditionPanel api={api} token={token} onRefresh={refresh}/>}/>}
         {data.capabilities?.filmDirection&&<details className="project-export"><summary>全片画面与风格</summary><FilmStoryboard api={api} data={data} selected={selected} disabled={dirty||busy||rendering} onSelect={chooseScene}/></details>}
         </div>
         <div className="sidebar-scroll" hidden={leftTab !== 'layers'}>
@@ -1090,7 +1093,7 @@ export function Production({
           <div className="notice">
             粗剪已变化，原有审阅不再代表当前画面。
             <button
-              disabled={busy || dirty || (scopedCandidate?.resolved?.issues || []).length > 0}
+              disabled={busy || dirty || ((scopedCandidate?.resolved?.issues || []).length > 0 && !data.cut.input?.linkedSourceUrls?.includes(data.plan.source?.assetUrl))}
               onClick={() =>
                 run(() =>
                   api("production/rebase", {

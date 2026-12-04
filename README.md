@@ -117,7 +117,7 @@ Codex Cut 是一个 **Codex 驱动、本地运行的视频剪辑与动画包装�
 
 它面向口播、访谈、教程和知识类视频。创作过程围绕真实文稿与口播节奏展开，让动画在说到对应内容时依次出现。
 
-> 当前版本：`v0.3.2` 预览版 · 本地优先 · 项目和媒体默认不进入 Git。技术验证、插件安装和用户作品认可分别记录，制作侧当前更新见[标准与入口收口](docs/implementation/2026-11-08-dots-standards-consolidation.md)。
+> 当前预览版 **0.4.0**。从文稿、纯旁白或真人视频开工，可在制作页逐句听看、做原文证据镜头、批审分镜、比较混音及导出独立画幅。[镜头制作台操作指南](docs/STUDIO_WORKSPACE.md)
 
 ## 核心能力
 
@@ -308,7 +308,7 @@ Codex Cut 的项目原创代码以 [PolyForm Noncommercial License 1.0.0](LICENS
 
 ## 状态
 
-- **当前版本**：`0.3.2` 预览版；新增参考研究和 dots 制作工具，保留独立工程接入、完整混音及历史 A—E 编辑升级。
+- **当前预览版 0.4.0** 提供原生多输入、镜头制作台与独立派生版本。
 - **源码状态**：保留现有 Remotion、六步创作方法与逐段确认，加入共享对象命令、编辑外壳、时间线、事件同步及配套恢复；旧库只兼容历史引用。
 - **实际证据**：当前制作架构与标准见[架构重构](docs/implementation/2026-11-08-artifact-first-direction.md)和[标准收口](docs/implementation/2026-11-08-dots-standards-consolidation.md)。[早期研究与制作工具](docs/implementation/2026-11-05-reference-and-dots-tools.md)及 [v0.3.1 记录](docs/implementation/2026-10-29-project-and-soundtrack.md)只提供历史实施依据。
 - **用户验收**：真实影片审美、内容质量及长期使用仍由用户判断。工具检查、发布版本和具体作品认可分别记录；本次工具更新不重制或重新确认既有作品。

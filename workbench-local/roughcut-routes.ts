@@ -21,7 +21,7 @@ export async function roughcutRoutes(dir: string) {
     const s = await service.get();
     return {
       ...s,
-      capabilities: {multiAsset: true, clipTransforms: true},
+      capabilities: {multiAsset: true, clipTransforms: true, nativeInputs: true},
       mappedWords: projectCutWords(s).map((w) => ({
         ...w,
         id: w.sourceId,
@@ -40,14 +40,20 @@ export async function roughcutRoutes(dir: string) {
       res.json(await waveform(fileName,duration));
     }catch(error){next(error);}
   });
+  router.post('/script',async(req,res,next)=>{
+    try{if(transcribing)throw Error('请等待转写完成');await service.createScript(req.body.expectedRevision,req.body.text);res.json(await state());}catch(error){next(error);}
+  });
+  router.post('/narration/replace',async(req,res,next)=>{
+    try{if(transcribing)throw Error('请等待转写完成');await service.replaceNarration(req.body.expectedRevision,req.body.path);res.json(await state());}catch(error){next(error);}
+  });
   router.post("/upload", async (req, res, next) => {
     let temp = "";
     try {
       if (transcribing) throw Error("请等待转写完成");
-      if (req.query.mode === 'append' && !Number.isSafeInteger(Number(req.query.expectedRevision))) throw Error('追加素材需要当前工程版本');
+      if (['append','replace-narration'].includes(String(req.query.mode)) && (req.query.expectedRevision === undefined || !Number.isSafeInteger(Number(req.query.expectedRevision)))) throw Error('追加素材需要当前工程版本');
       const name = String(req.query.name || "video.mp4");
-      if (!/\.(mp4|mov|m4v|webm|mkv)$/i.test(name))
-        throw Error("请选择视频文件");
+      if (!/\.(mp4|mov|m4v|webm|mkv|wav|mp3|m4a|aac|flac|ogg|opus|aiff|aif)$/i.test(name))
+        throw Error("请选择视频或音频文件");
       await mkdir(resolve(dir, "uploads"), { recursive: true });
       temp = resolve(dir, "uploads", randomUUID() + extname(name));
       let bytes = 0;
@@ -61,7 +67,8 @@ export async function roughcutRoutes(dir: string) {
         },
       });
       await pipeline(req, limit, createWriteStream(temp, { flags: "wx" }));
-      await service.importFile(temp, name, req.query.mode === 'append' ? Number(req.query.expectedRevision) : undefined);
+      if(req.query.mode==='replace-narration')await service.replaceNarration(Number(req.query.expectedRevision),temp,name);
+      else await service.importFile(temp, name, req.query.mode === 'append' ? Number(req.query.expectedRevision) : undefined);
       transcriptionError = "";
       res.json(await state());
     } catch (e) {
@@ -129,7 +136,8 @@ export async function roughcutRoutes(dir: string) {
     try {
       if (transcribing) throw Error("本地转写已在运行");
       const s = await service.get();
-      if (!s.asset) throw Error("请先导入视频");
+      if (!s.asset) throw Error("请先导入视频、音频或文稿");
+      if(s.input?.mode==='script')throw Error('请先替换正式录音，再校准词时间');
       const assetId = req.body.assetId;
       const selectedAsset = s.timeline?.assets.find(a => a.id === assetId);
       if (s.timeline && !selectedAsset) throw Error('请选择要转写的素材');
@@ -167,7 +175,7 @@ export async function roughcutRoutes(dir: string) {
   router.post("/render", async (_req, res, next) => {
     try {
       const s = await service.get();
-      if (!s.asset) throw Error("请先导入视频");
+      if (!s.asset) throw Error("请先导入视频、音频或文稿");
       if (s.busy) throw Error("预览正在生成");
       res.json({ started: true });
       void service.render().catch((e) => console.error("Roughcut render:", e));

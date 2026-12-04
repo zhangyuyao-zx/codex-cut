@@ -73,6 +73,10 @@ import {creativeRuntimeAliases,creativeRenderOptions} from './creative-runtime-d
 import {createFilmReviewStore,filmReviewInputSchema,type FilmReviewScene} from './film-review';
 import {compositionComparisons} from './film-direction';
 import {createEditorEvents} from './editor-events';
+import {studioRoutes} from './studio-routes';
+import {describeStoryboardStills} from '../tools/dots-production/studio.mjs';
+import {editableProgram} from './studio-direction';
+import {createObjectProvider} from './authored-objects';
 const exec = promisify(execFile);
 export async function productionRoutes(
   root: string,
@@ -95,7 +99,9 @@ export async function productionRoutes(
   const componentAssets = await createComponentAssets(
     resolve(dir, "component-assets"),
   );
-  const sceneModules = createSceneModules(root, visualLibrary?.sceneProvider, {onDependency: file => events.observe(file)});
+  const objects=createObjectProvider(root,dir), other=visualLibrary?.sceneProvider;
+  const sceneModules = createSceneModules(root, {detail:async id=>await objects.detail(id)??await other?.detail(id),
+    list:async()=>[...await (other?.list()??[]),...await objects.list()]}, {onDependency: file => events.observe(file)});
   const animationTemplates = createAnimationTemplates(
     root,
     resolve(projectDir, "animation-templates"),
@@ -111,14 +117,16 @@ export async function productionRoutes(
     resolve(dir, "segment-reviews.json"),
   );
   await segmentStore.recover();
+  let recoveredJob=false,recoveredSample=false;
   let job: any = null,
     approval: any = null,
     sampleJob: any = null,
     lastGood: any = null;
   try {
     job = JSON.parse(await readFile(resolve(dir, "last-render.json"), "utf8"));
-    if (["rendering", "cancelling"].includes(job.status))
-      job = { ...job, status: "failed", error: "上次渲染已中断，可以重试。" };
+    if (["rendering", "cancelling"].includes(job.status)) {
+      recoveredJob=true;job = { ...job, status: "failed", error: "上次渲染已中断，可以重试。" };
+    }
   } catch {}
   try {
     approval = JSON.parse(
@@ -129,12 +137,13 @@ export async function productionRoutes(
     sampleJob = JSON.parse(
       await readFile(resolve(dir, "last-sample.json"), "utf8"),
     );
-    if (["rendering", "cancelling"].includes(sampleJob.status))
-      sampleJob = {
+    if (["rendering", "cancelling"].includes(sampleJob.status)) {
+      recoveredSample=true;sampleJob = {
         ...sampleJob,
         status: "failed",
         error: "上次样片渲染已中断，可以重试。",
       };
+    }
   } catch {}
   try {
     lastGood = JSON.parse(
@@ -162,8 +171,9 @@ export async function productionRoutes(
   };
   const persistJob = async () => {await persistState("last-render.json", job); events.task(job, sampleJob);};
   // Recovery is durable, not merely an in-memory label.
-  if (job) await persistJob();
-  if (sampleJob) await persistSample();
+  if (recoveredJob) await persistJob();
+  if (recoveredSample) await persistSample();
+  else if(sampleJob?.segmentReview && sampleJob.sceneId) await segmentStore.save(sampleJob);
   async function contextOnce(sceneId?: string) {
     const [editorState, cut] = await Promise.all([
       store.getEditorSnapshot(),
@@ -337,7 +347,7 @@ export async function productionRoutes(
           ...(layers.length?{componentCompositionDuration:Math.round(resolved.durationMs*30/1000)}:{}),
           ...(media.scope==='full-cut'?{globalRenderInputs:{duration:Math.round(resolved.durationMs*30/1000),
             words:resolved.words,scenes:originalPlan.scenes,requests:effectivePlan.requests,
-            externalInputs,moduleSources:moduleCatalog.map(m=>({id:m.id,sourceHash:m.sourceHash}))}}:{}),
+            externalInputs,moduleSources:moduleCatalog.filter(m=>(m.id!=='editable-explainer'&&!m.id.startsWith('designed-'))||originalPlan.scenes.some(s=>s.program?.moduleId===m.id)).map(m=>({id:m.id,sourceHash:m.sourceHash}))}}:{}),
           media,encodingHash:cut.preview.provenance.encodingHash,runtimeHash,
           code:code.filter((_,i)=>layers.length||!componentOnlyCode.has(codeFiles[i])),
           componentSources:componentSources.filter(x=>x.sceneId===scene.id),
@@ -506,7 +516,7 @@ export async function productionRoutes(
         previousReview = null;
     }
     const result={
-      capabilities:{sceneTransitions:true,filmDirection:true,objectCommands:true},
+      capabilities:{sceneTransitions:true,filmDirection:true,objectCommands:true,studioEditing:true},
       editorHistory:editorState.history,
       editorSnapshot:{hasCommands:editorState.hasCommands,revision:originalPlan.revision,cutRevision:cut.revision,modules:moduleCatalog.filter(m=>originalPlan.scenes.some(s=>s.program?.moduleId===m.id)).map(m=>({moduleId:m.id,sourceHash:m.sourceHash}))},
       editorEventsSequence:events.sequence,
@@ -608,7 +618,17 @@ export async function productionRoutes(
     const gated=Object.assign(result,{authoring,authoringReviews,authoringDelivery});
     return Object.defineProperties(gated,{renderInputs:{value:externalInputs},runtimeIdentity:{value:runtimeHash}}) as typeof gated&{renderInputs:typeof externalInputs;runtimeIdentity:string|null};
   }
+  async function checkSubmittedStills(c:any,sceneId?:string){
+    if(c.authoring?.required)return;
+    try{await access(resolve(dir,'storyboard-stills.json'));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
+    const frames=await describeStoryboardStills(projectDir,await store.get());
+    const blocked=frames.find(f=>(!sceneId||f.sceneId===sceneId)&&f.frame&&!f.approved);
+    if(blocked)throw Error('请先处理本段已送审的静态图：'+(blocked.reason??blocked.sceneId));
+  }
   async function enforceAuthoring(c:any,stage:'design'|'render'|'review'|'assembly'|'delivery',sceneId?:string,renderId?:string){
+    if(c.cut.input && c.cut.input.timing!=='verified' && (['review','assembly','delivery'].includes(stage)||(stage==='render'&&!sceneId)))
+      throw Error('当前为文稿估时或旁白待对齐。请先核对正式旁白的词时间，再确认或导出成片。');
+    if(stage!=='design')await checkSubmittedStills(c,sceneId);
     return authoringGate.assert({plan:await store.get(),cut:c.cut,modules:c.sceneModules,reviews:c.segmentReviews,stage,sceneId,renderId,job:c.job});
   }
   async function context(sceneId?:string){
@@ -621,6 +641,7 @@ export async function productionRoutes(
   }
   async function assertTaskCurrent(task:any){
     const latest=await context(task.sceneId);
+    await checkSubmittedStills(latest,task.sceneId);
     const authoringCurrent=task.sceneId?latest.authoring.sceneHashes[task.sceneId]===task.authoringDesign?.[task.sceneId]:JSON.stringify(latest.authoring.sceneHashes)===JSON.stringify(task.authoringDesign);
     if(latest.key!==task.key||!latest.props||latest.resolved.stale||latest.resolved.issues.length||
       (latest.authoring.required&&(!latest.authoring.ok||!authoringCurrent))||
@@ -782,7 +803,23 @@ export async function productionRoutes(
       comparisons:compositionComparisons(c.plan.scenes)};
   }
   const router = Router();
+  // Edition routes
+  await (await import('./studio-editions')).installEditionRoutes({router,root,projectDir,context,render,lane,
+    verifyPreview:revision=>cutStore.verifyPreview(revision),
+    assertEditable:async()=>{if((await selectionStore.get())?.hasUnsavedChanges)throw Error('请先保存或放弃当前画面修改');},
+    notify:()=>events.changed('production'),enforce:c=>enforceAuthoring(c,'render')});
+
   const stopStoreEvents=store.subscribe(()=>events.changed('production'));
+  router.use('/studio',studioRoutes({root,project:projectDir,store,lane,context,getCut:()=>cutStore.get(),
+    guard:()=>protectEditorDraft({actor:'codex'}),validate:scenes=>validateEdits(scenes,'codex'),
+    still:async(c,frame,sceneId)=>{
+      const ticket=lane.reserve();
+      try{
+        const checkCurrent=async()=>{const latest=await context(sceneId);if(latest.key!==c.key||latest.cut.revision!==c.cut.revision)throw Error('分镜设计已更新，请重新取帧');};
+        const task:any={id:ticket.id,kind:'storyboard-still',key:c.key,sceneId,from:frame,end:frame+1,frame,checkCurrent};
+        await render(c,task,async()=>{},ticket);return task.stillFile;
+      }finally{ticket.release();}
+    }}));
   const editorEventResponses=new Map<Response,()=>void>();
   let editorEventsClosing=false;
   router.get('/storyboard',async(_req,res,next)=>{try{res.json(await filmOverview(await context()));}catch(error){next(error);}});
@@ -1243,10 +1280,11 @@ export async function productionRoutes(
       const current = await store.get();
       const actor = req.body.actor === "user" ? "user" : "codex";
       assertNoNewLegacyComponents(current.scenes,req.body.scenes??[]);
+      const submitted=req.body.scenes?.map((s:Scene)=>!s.program && !current.scenes.some(old=>old.id===s.id) && (req.body.editable===true||cut.input?.mode==='script'||cut.input?.mode==='narration')?{...s,program:editableProgram(s.title,s.intent)}:s);
       const candidate = await inheritStyle({
         ...current,
         source: req.body.source,
-        scenes: preserveSceneEdits(current.scenes, req.body.scenes, actor),
+        scenes: preserveSceneEdits(current.scenes, submitted, actor),
       });
       await validateEdits(candidate.scenes,actor);
       const check = resolveProduction(candidate, cut);
@@ -1286,9 +1324,9 @@ export async function productionRoutes(
   router.post("/rebase", async (req, res, next) => {
     try {
       const [plan, cut] = await Promise.all([store.get(), cutStore.get()]);
-      if (plan.source?.assetUrl !== cut.asset?.url)
+      if (plan.source?.assetUrl !== cut.asset?.url && !(plan.source&&cut.input?.linkedSourceUrls.includes(plan.source.assetUrl)))
         throw Error("素材已替换，需要重新设计");
-      const c = resolveProduction(plan, cut);
+      const c = resolveProduction({...plan,source:cut.asset?{assetUrl:cut.asset.url,cutRevision:cut.revision}:null}, cut);
       if (c.issues.length) throw Error(c.issues.join("\n"));
       await store.setScenes(
         req.body.expectedRevision,
@@ -1695,8 +1733,12 @@ export async function productionRoutes(
     const sourceHash = renderSource?.contentHash||c.cut.preview!.provenance?.contentHash;
     if (sourceHash && await fileDigest(resolve(publicDir,sourceName)) !== sourceHash)
       throw Error("粗剪预览在准备渲染期间发生变化，请重新生成预览");
-    const audioName=c.plan.soundtrack?'soundtrack.'+c.plan.soundtrack.fileName.split('.').at(-1):sourceName;
+    let audioName=c.plan.soundtrack?'soundtrack.'+c.plan.soundtrack.fileName.split('.').at(-1):sourceName;
     if(c.plan.soundtrack)await copySoundtrack(dir,c.plan.soundtrack,resolve(publicDir,audioName),c.cut.revision,c.props.duration);
+    if(task.kind==='edition'&&task.editionNarration){
+      audioName='edition-narration.wav';
+      await (await import('./studio-editions')).prepareEditionNarration(dir,task.editionNarration,task.edition.timing,resolve(publicDir,audioName),runExec);
+    }
     const { stdout } = await runExec(
       runtimeCommand("ffmpeg"),
       [
@@ -1793,6 +1835,7 @@ export async function productionRoutes(
     }
     const props = {
       ...c.props,
+      ...(task.kind==='edition'?{edition:task.edition,duration:task.end}:{}),
       mediaSrc: sourceName,
       ...(c.plan.soundtrack?{audioSrc:audioName}:{}),
       ...(c.props.scenePrograms?{scenePrograms:c.props.scenePrograms.map((s:any)=>({...s,mediaSrc:sourceName,...(c.plan.soundtrack?{audioSrc:audioName}:{})}))}:{}),
@@ -1823,7 +1866,7 @@ export async function productionRoutes(
       ),
     );
     const { bundle } = await import("@remotion/bundler");
-    const { selectComposition, renderMedia } =
+    const { selectComposition, renderMedia, renderStill } =
       await import("@remotion/renderer");
     let entryPoint = resolve(
       root,
@@ -1863,7 +1906,7 @@ export async function productionRoutes(
       entryPoint = resolve(runDir, "component-render.tsx");
       await writeFile(
         entryPoint,
-        productionCompositionSource(
+        (task.kind==='edition'?(await import('./studio-editions')).editionCompositionSource:productionCompositionSource)(
           root,
           props,
           imports,
@@ -1894,7 +1937,8 @@ export async function productionRoutes(
       publicDir,
     });
     ticket.check();
-    await assertTaskCurrent(task);
+    if(task.kind==='storyboard-still'||task.kind==='edition')await task.checkCurrent();
+    else await assertTaskCurrent(task);
     ticket.check();
     const runtime = {...remotionRuntime(root),...creativeRenderOptions([...(props.scenePrograms??[]),...(props.componentLayers??[])].map((item:any)=>item.dependencies))};
     const composition = await selectComposition({
@@ -1904,6 +1948,10 @@ export async function productionRoutes(
       ...runtime,
     });
     ticket.check();
+    if(task.kind==='storyboard-still'){
+      await renderStill({serveUrl,composition,inputProps:props,frame:task.frame,output:resolve(runDir,'storyboard.png'),...runtime});
+      await task.checkCurrent();ticket.check();task.stillFile=resolve(runDir,'storyboard.png');return;
+    }
     task.stage = "渲染画面";
     events.task(job,sampleJob);
     let lastProgressEvent=0;
@@ -1957,7 +2005,8 @@ export async function productionRoutes(
     ]);
     ticket.check();
     const pictureHash=await fileDigest(resolve(runDir, "picture.mp4"));
-    await assertTaskCurrent(task);
+    if(task.kind==='storyboard-still'||task.kind==='edition')await task.checkCurrent();
+    else await assertTaskCurrent(task);
     ticket.check();
     Object.assign(task, {
       pictureHash,
@@ -1965,7 +2014,8 @@ export async function productionRoutes(
       progress: 1,
       url: "/production-media/renders/" + basename(runDir) + "/review.mp4",
     });
-    if (!task.sceneId) {
+    if (task.kind==='edition')task.sha256=await fileDigest(resolve(runDir,'review.mp4'));
+    if (!task.sceneId&&task.kind!=='edition') {
       lastGood = { ...task };
       await persistState("last-good-render.json", lastGood);
     }

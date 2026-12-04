@@ -324,3 +324,13 @@ test('paired checkpoints are readable and mutations retain revision and draft gu
  assert(calls.some(call=>call.method==='POST'&&call.path==='/api/checkpoints/restore'&&call.body.id==='backup-id'));
  await assert.rejects(invoke('update_project',{operation:'checkpoints/create',expectedRevision:8,data:{}}),/版本已变化/);
 });
+
+test('studio receipts require user evidence and derivatives keep independent base and edition revisions',async t=>{
+ const {calls}=mockService(t);
+ await assert.rejects(invoke('update_project',{operation:'production/studio/still-review',expectedRevision:7,data:{basis:'test'}}),/用户明确确认/);
+ await assert.rejects(invoke('update_project',{operation:'production/studio/edition-approve',expectedRevision:7,data:{expectedEditionRevision:4,basis:'test'}}),/用户明确确认/);
+ await invoke('update_project',{operation:'production/studio/edition-approve',expectedRevision:7,data:{expectedEditionRevision:4,expectedCutRevision:13,userConfirmed:true,id:'fixture',basis:'明确原话'}});
+ const write=calls.findLast(c=>c.method==='POST');assert.equal(write.path,'/api/production/studio/edition-approve');
+ assert.equal(write.body.expectedRevision,4);assert.equal(write.body.expectedPlanRevision,7);assert.equal(write.body.expectedCutRevision,13);
+ assert.equal(write.body.basis,'明确原话');assert.equal(write.body.actor,undefined);assert.equal(write.body.userConfirmed,undefined);
+});

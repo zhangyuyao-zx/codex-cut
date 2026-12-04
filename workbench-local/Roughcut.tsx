@@ -1,3 +1,4 @@
+import {NativeInputPanel} from './NativeInputPanel';
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   expandRangeToFrame,
@@ -175,13 +176,13 @@ export function Roughcut({
     }
   }
 
-  async function upload(file: File) {
+  async function upload(file: File,replaceNarration=false) {
     await run("正在导入素材…", async () => {
-      const append = !!s?.asset;
+      const append = !!s?.asset&&!replaceNarration;
       if (append && (s?.capabilities?.multiAsset !== true || s?.capabilities?.clipTransforms !== true)) {
         throw Error("当前工作台服务尚未启用多素材追加，请更新服务后再导入第二个视频。");
       }
-      const query = `cut/upload?name=${encodeURIComponent(file.name)}${append ? `&mode=append&expectedRevision=${s.revision}` : ""}`;
+      const query = `cut/upload?name=${encodeURIComponent(file.name)}&mode=${replaceNarration?"replace-narration":"append"}&expectedRevision=${s.revision}`;
       const r = await fetch(
         "/api/" + query,
         {
@@ -365,20 +366,12 @@ export function Roughcut({
     <EditorWorkspace className="cut-workspace legacy-cut-workspace">
       <aside className="left">
         <div className="eyebrow">素材箱</div>
-        <h2>口播粗剪</h2>
-        <label className="upload">
-          ＋ 导入视频
-          <input
-            disabled={pending}
-            type="file"
-            accept="video/*"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void upload(f);
-              e.target.value = "";
-            }}
-          />
-        </label>
+        <NativeInputPanel state={s} pending={pending} onUpload={upload} onDirtyChange={onDirtyChange} onCreateScript={async text=>{
+          setWorking('正在从文稿开工…');setError('');
+          try{await api('cut/script',{expectedRevision:s.revision,text});await refresh();}
+          catch(error:any){setError(error.message);throw error;}
+          finally{setWorking('');}
+        }}/>
         {s.asset && (
           <div className="asset-name">
             <b className="roughcut-file-name" title={s.asset.name}>
@@ -387,7 +380,7 @@ export function Roughcut({
             <p>{(s.asset.durationMs / 1000).toFixed(2)} 秒</p>
           </div>
         )}
-        <p className="hint">原始文件保持不变。每次导入会开启独立的粗剪记录。</p>
+        <p className="hint">原始文件保持不变。追加素材与替换正式录音均保留工程记录。</p>
         <div className="objects eyebrow">工作方式</div>
         <p className="hint">
           点击词跳转，拖拽文字即可预览选择范围。
@@ -451,10 +444,11 @@ export function Roughcut({
         {editorTimeline&&<div style={{height:156,flexShrink:0}}><TimelineEditor timeline={editorTimeline} revision={s.revision} frame={timelineFrame} api={api} disabled={pending}
           onGesture={active=>onDirtyChange?.(active)}
           onTrim={(id,edge,frame,revision)=>{const next=editorTimeline.clips.map(c=>c.id===id?{...c,...(edge==='start'?{inFrame:frame}:{outFrame:frame})}:c);
-            void run('正在修剪片段…',()=>api('cut/clips',{expectedRevision:revision??s.revision,clips:next}));}}
+            void run('正在修剪片段…',()=>s.input&&s.input.mode!=='video'?api('cut/ranges',{expectedRevision:revision??s.revision,ranges:next.map(c=>({startMs:c.inFrame*1000/30,endMs:c.outFrame*1000/30}))}):api('cut/clips',{expectedRevision:revision??s.revision,clips:next}));}}
           toolbar={<button type="button" disabled={pending} onClick={()=>{
             const clip=resolveCutTimeline(editorTimeline).clips.find(c=>timelineFrame>=c.startFrame&&timelineFrame<c.endFrame);if(!clip)return;
-            void run('正在分割片段…',()=>api('cut/split',{expectedRevision:s.revision,clipId:clip.id,sourceFrame:clip.inFrame+timelineFrame-clip.startFrame}));}}>分割</button>}
+            const sourceMs=(clip.inFrame+timelineFrame-clip.startFrame)*1000/30;
+            void run('正在分割片段…',()=>s.input&&s.input.mode!=='video'?api('cut/ranges',{expectedRevision:s.revision,ranges:s.ranges.flatMap((r:Range)=>sourceMs>r.startMs&&sourceMs<r.endMs?[{startMs:r.startMs,endMs:sourceMs},{startMs:sourceMs,endMs:r.endMs}]:[r])}):api('cut/split',{expectedRevision:s.revision,clipId:clip.id,sourceFrame:clip.inFrame+timelineFrame-clip.startFrame}));}}>分割</button>}
           onSeek={frame=>{let offset=0;for(const [index,range] of s.ranges.entries()){
             const length=Math.round((range.endMs-range.startMs)*.03);if(frame<offset+length){
               setSelectedSegment(index);if(video.current){video.current.pause();video.current.currentTime=mode==='source'?range.startMs/1000+(frame-offset)/30:frame/30;}break;
@@ -467,7 +461,7 @@ export function Roughcut({
             <summary>导入或转写</summary>
             <div className="roughcut-tools-popover">
               <button
-                disabled={pending || !s.asset}
+                disabled={pending || !s.asset || s.input?.mode==='script'}
                 onClick={() =>
                   run("正在启动本地转写…", () => api("cut/transcribe", {}))
                 }
@@ -662,7 +656,7 @@ export function Roughcut({
         <section className="roughcut-clip-entry">
           <button
             type="button"
-            disabled={pending || !s.asset || s.capabilities?.multiAsset !== true || s.capabilities?.clipTransforms !== true}
+            disabled={pending || !s.asset || (s.input&&s.input.mode!=='video') || s.capabilities?.multiAsset !== true || s.capabilities?.clipTransforms !== true}
             onClick={() => setShowClipEditor(!showClipEditor)}
           >
             {showClipEditor ? "收起片段属性" : "打开片段属性"}

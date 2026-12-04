@@ -9,6 +9,8 @@ Codex 负责内容理解、导演判断、具体造型、动画实现和实际�
 
 ## 接手当前任务
 
+镜头制作台支持从文稿、纯旁白和真人素材开工。用 `read_project` 的 `studio` 或 `editions` 查看当前口播、实际样片、静态分镜、参考、混音、交付及派生版本。用 `update_project` 操作对应功能。原文快照需选择实际命中或框选区域；批审静态图、交付验收与派生确认均记录对应用户原话和具体文件身份。详见 references/operations.md 的「镜头制作台」。
+
 1. 用 `workbench_status`、`read_project` 的 summary 核对实际 projectDir/contentId、当前声音、修订、未保存修改和反馈。需要服务时用 `open_workbench` 启动或复用。不得从旧聊天猜当前状态；新内容建立独立工程，当前非空工程不能静默覆盖。
 2. 读取项目最新采用稿、已有用户决定、当前 AGENTS 及本次交付目标。已有声音、锁、参数覆盖和验收都按具体版本保留；旧片不因公共默认改变而重做。
 3. Dots 新工程的唯一制作入口是源码仓库 `tools/dots-production/WORKFLOW.md`。用 `npm run dots -- studio standards` 读取完整采用标准：13条导演经验、9项美术设计及后续确认要求，唯一内容源为 `studio/standards.json`；具体部件与真实实例见 `studio/CRAFT.md`。旧聊天和历史目录不能替代当前入口。现有 authoring schema 1 工程只按 `legacy/NATIVE_AUTHORING_V1.md` 兼容读取，不自动迁移已完成影片。服务能力版本3同时支持新旧版本；新制作前核对实际服务版本，空闲时按正常停止/启动升级，不能把安装文件更新当作进程升级。

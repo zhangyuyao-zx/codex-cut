@@ -12,17 +12,71 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const run=args=>execFileSync('ffmpeg',['-v','error','-nostdin',...args],{stdio:'pipe'});
 const bookPath=project=>path.join(project,'production/authoring.json');
 export async function loadBook(project){const p=bookPath(project),bytes=await fs.readFile(p,'utf8'),book=JSON.parse(bytes);if(book.schemaVersion!==2)throw Error('旧工程继续按保存的 v1 协议运行；本工具不自动迁移已在制作的影片');return {p,bytes,book};}
+// A complete owner record exists before acquisition. Only the owner or a reaper of
+// a terminated process can release it. Serialize reapers so a new owner stays safe.
+async function claimBook(p,nonce){
+ const lock=p+'.writing',owner=lock+'.'+nonce;
+ await fs.writeFile(owner,JSON.stringify({pid:process.pid,nonce}),{flag:'wx'});
+ const busy=()=>Error('制作记录正在更新，请重新读取后重试');
+ const alive=pid=>{try{process.kill(pid,0);return true;}catch(e){if(e.code==='ESRCH')return false;throw e;}};
+ const acquire=async target=>{
+  try{await fs.link(owner,target);return;}
+  catch(e){if(e.code!=='EEXIST')throw e;}
+  const observed=await fs.readFile(target,'utf8').catch(()=>null);
+  if(!observed)throw busy();
+  const previous=JSON.parse(observed);if(alive(previous.pid))throw busy();
+  const recovery=target+'.reap-'+previous.nonce;
+  await acquire(recovery);
+  try{
+   if(await fs.readFile(target,'utf8').catch(()=>null)!==observed)throw busy();
+   await fs.unlink(target);
+   try{await fs.link(owner,target);}catch(e){if(e.code==='EEXIST')throw busy();throw e;}
+  }finally{await fs.unlink(recovery);}
+ };
+ try{
+  await acquire(lock);
+  return async()=>{if(await fs.readFile(lock,'utf8').catch(()=>null)===await fs.readFile(owner,'utf8'))await fs.unlink(lock);await fs.unlink(owner);};
+ }catch(e){await fs.unlink(owner);throw e;}
+}
 async function saveBook(state){
- // Preserve user edits and the previous version. This is not a replacement for native project locking.
- if(await fs.readFile(state.p,'utf8')!==state.bytes)throw Error('制作记录已被修改，重新读取后再更新');
+ const nonce=randomUUID(),release=await claimBook(state.p,nonce);
+ try{
+ const current=await fs.readFile(state.p,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+ if(current!==state.bytes)throw Error('制作记录已被修改，重新读取后再更新');
  await fs.mkdir(path.join(path.dirname(state.p),'direction-history'),{recursive:true});
- const backup=path.join(path.dirname(state.p),'direction-history',`${Date.now()}-${process.pid}.json`);
- await fs.writeFile(backup,state.bytes,{flag:'wx'});
- const temporary=state.p+'.'+process.pid+'.tmp';
+ const backup=path.join(path.dirname(state.p),'direction-history',`${Date.now()}-${nonce}.json`);
+ if(current!==null)await fs.writeFile(backup,current,{flag:'wx'});
+ const temporary=state.p+'.'+nonce+'.tmp';
  await fs.writeFile(temporary,JSON.stringify(state.book,null,2)+'\n',{flag:'wx'});
- if(await fs.readFile(state.p,'utf8')!==state.bytes){await fs.unlink(temporary);throw Error('制作记录在写入前发生变化，保留新编辑');}
+ const latest=await fs.readFile(state.p,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+ if(latest!==state.bytes){await fs.unlink(temporary);throw Error('制作记录在写入前发生变化，保留新编辑');}
  await fs.rename(temporary,state.p);
  return {file:state.p,backup,userAccepted:false};
+ }finally{await release();}
+}
+async function storyboardBook(project,plan){
+ const native=bookPath(project);
+ const configured=await fs.readFile(native,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+ if(configured!==null){const book=JSON.parse(configured);if(book.schemaVersion===2)return {p:native,bytes:configured,book};}
+ const p=path.join(project,'production/storyboard-stills.json');
+ const bytes=await fs.readFile(p,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+ const book=bytes===null?{schemaVersion:2,contentId:path.basename(project)}:JSON.parse(bytes);
+ const provided=(plan.requests??[]).filter(r=>r.status==='provided'&&r.fileName&&path.basename(r.fileName)===r.fileName);
+ book.assets=Object.fromEntries(await Promise.all(provided.map(async r=>{
+  const file=path.join('assets',r.fileName);
+  const sha256=await digest(path.join(project,'production',file)).catch(e=>{if(e.code==='ENOENT')return 'missing';throw e;});
+  return [r.id,{file,sha256}];
+ })));
+ book.scenes=plan.scenes.map(s=>({sceneId:s.id,visualTask:s.intent,mediaMode:'native',assetIds:provided.filter(r=>r.sceneId===s.id).map(r=>r.id)}));
+ return {p,bytes,book};
+}
+export async function describeStoryboardStills(project,plan){
+ const state=await storyboardBook(project,plan), describe=async(scene)=>{
+   const id=scene.id,frame=state.book.storyboardFrames?.[id];
+   const status=frame?await storyboardStatus({book:state.book,plan,sceneId:id,digest,resolveFile:f=>path.resolve(path.dirname(state.p),f)}):{status:'missing',approved:false};
+   return {sceneId:id,frame:frame??null,...status,history:state.book.storyboardHistory?.[id]??[]};
+ };
+ return Promise.all(plan.scenes.map(describe));
 }
 export async function syncBook(project){
  const state=await loadBook(project),plan=(await read(path.join(project,'production/production.json'))).state;
@@ -55,8 +109,9 @@ export async function importReference({project,registry,id,sceneId}){
 }
 export async function registerStoryboardFrame({project,sceneId,file,reason,source}){
  if(!reason?.trim()||!source?.trim())throw Error('说明这张图代表本段的理由及实际导出来源');
- const state=await loadBook(project),nativeFile=path.join(project,'production/production.json');
+ const nativeFile=path.join(project,'production/production.json');
  const nativeBytes=await fs.readFile(nativeFile,'utf8'),plan=JSON.parse(nativeBytes).state;
+ const state=await storyboardBook(project,plan);
  const visualKey=storyboardKey(state.book,plan,sceneId);
  if(!plan.scenes.find(s=>s.id===sceneId)?.program)throw Error('先完成本段共用场景的静态排版，再导出代表画面');
  const input=path.resolve(file),info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,codec_name,width,height:format=format_name','-of','json',input],{encoding:'utf8'})),stream=info.streams?.find(s=>s.codec_type==='video');
@@ -67,21 +122,36 @@ export async function registerStoryboardFrame({project,sceneId,file,reason,sourc
  if(await digest(destination)!==sha256)throw Error('图片在复制时变化，请重新导出');
  if(await fs.readFile(nativeFile,'utf8')!==nativeBytes)throw Error('原生设计在登记期间变化，重新读取后再送审');
  const frame={sceneId,file:destination,sha256,width:stream.width,height:stream.height,visualKey,reason,source,createdAt:new Date().toISOString(),approval:null};
- state.book.storyboardFrames??={};state.book.storyboardFrames[sceneId]=frame;
+ state.book.storyboardFrames??={};
+ const previous=state.book.storyboardFrames[sceneId];
+ if(previous){state.book.storyboardHistory??={};(state.book.storyboardHistory[sceneId]??=[]).push(previous);}
+ state.book.storyboardFrames[sceneId]=frame;
  await saveBook(state);
  return {sceneId,frame,status:'pending-user-review',animationApproved:false,chatMarkdown:`${sceneId} · 分镜静态图（待确认）\n\n![${sceneId} 分镜](<${destination}>)\n\n${reason}`};
 }
 export async function approveStoryboardFrame({project,sceneId,sha256,basis}){
- if(!basis?.trim())throw Error('仅在用户明确确认具体图片后，记录对应消息或原话；制作流程同意不算图片确认');
- const state=await loadBook(project),nativeFile=path.join(project,'production/production.json');
+ await reviewStoryboardFrames({project,basis,decisions:[{sceneId,sha256,decision:'approve'}]});
+ return {sceneId,staticFrameApproved:true,videoApproved:false,next:'仅推进本段动画；带声样片仍需按原流程审阅'};
+}
+export async function reviewStoryboardFrames({project,basis,decisions}){
+ if(!basis?.trim()||!Array.isArray(decisions)||!decisions.length||decisions.length>2000)throw Error('选择具体分镜，并记录用户明确确认或要求修改的原话');
+ if(new Set(decisions.map(d=>d.sceneId)).size!==decisions.length)throw Error('同一分镜只能有一个决定');
+ const nativeFile=path.join(project,'production/production.json');
  const nativeBytes=await fs.readFile(nativeFile,'utf8'),plan=JSON.parse(nativeBytes).state;
- const status=await storyboardStatus({book:state.book,plan,sceneId,digest,resolveFile:f=>path.resolve(path.dirname(state.p),f)});
- const frame=state.book.storyboardFrames?.[sceneId];
- if(!frame||frame.sha256!==sha256||!['pending','approved'].includes(status.status))throw Error('不能确认过期或未送审的静态图：'+status.reason);
- frame.approval={kind:'user',sceneId,sha256,visualKey:frame.visualKey,basis,at:new Date().toISOString()};
+ const state=await storyboardBook(project,plan),at=new Date().toISOString();
+ for(const {sceneId,sha256,visualKey,decision,note} of decisions){
+  const status=await storyboardStatus({book:state.book,plan,sceneId,digest,resolveFile:f=>path.resolve(path.dirname(state.p),f)});
+  const frame=state.book.storyboardFrames?.[sceneId];
+  if(!frame||frame.sha256!==sha256||(visualKey&&visualKey!==frame.visualKey)||!['pending','approved','revise'].includes(status.status))throw Error('不能确认过期或未送审的静态图：'+status.reason);
+  if(!['approve','revise'].includes(decision))throw Error('分镜决定无效');
+  const record={kind:'user',sceneId,sha256,visualKey:frame.visualKey,basis,at,decision,note:note||basis};
+  (frame.decisions??=[]).push(record);
+  frame.approval=decision==='approve'?record:null;
+  frame.revisionRequest=decision==='revise'?record:null;
+ }
  if(await fs.readFile(nativeFile,'utf8')!==nativeBytes)throw Error('原生设计已变化，重新读取后再确认');
  await saveBook(state);
- return {sceneId,staticFrameApproved:true,videoApproved:false,next:'仅推进本段动画；带声样片仍需按原流程审阅'};
+ return {decisions,videoApproved:false};
 }
 export async function captureReview({project,sceneId,renderId,out,times}){
  const {book}=await loadBook(project),root=path.join(project,'production');

@@ -1,4 +1,6 @@
-# Codex Cut 插件 · 0.3.2
+# Codex Cut 插件 · 0.4.0
+
+0.4.0 接入镜头制作台、原生文稿与旁白、逐句声画、原文快照、分镜审阅、混音、交付和派生版本。接口在 Skill 的 references/operations.md。
 
 当前 Dots 制作唯一入口为配置仓库的 `tools/dots-production/WORKFLOW.md`。完整采用标准由 `studio/standards.json` 维护，通过 `studio standards/resume/capture` 带入选材、代表样片及实际对照。先按实际口播的意思推进组织视觉段落，审图前想清动作节点；单段读取同时返回口播原文与词时间，动画按讲述接力。每段先审一张实际静态图，通过后再做该段动画；可成组送审、按段记录，图片认可不等于视频验收。运行服务能力3兼容旧工程；新工程使用 authoring schema 2，不能通过历史命令降级。细则只在 Skill 和当前流程维护，不从旧版本说明恢复另一套默认步骤。
 
