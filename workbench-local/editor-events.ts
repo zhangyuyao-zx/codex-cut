@@ -1,5 +1,5 @@
 import {watch, statSync, realpathSync, type FSWatcher} from 'node:fs';
-import {dirname, basename, resolve} from 'node:path';
+import {dirname, basename, resolve, sep} from 'node:path';
 
 export type EditorDomain = 'production' | 'cut' | 'source' | 'assets';
 export type EditorEvent = {type: 'change'; sequence: number; domains: EditorDomain[]} | {type: 'task'; job: any; sample: any};
@@ -28,15 +28,36 @@ export function createEditorEvents(onFileChange?:(file:string)=>void) {
     }, 60);
     timer.unref();
   };
+  type FileRecord={identity:string;domains:Set<EditorDomain>};
+  function reconcile(file:string,record:FileRecord,additional:Iterable<EditorDomain>=[]){
+    const current=identity(file);
+    if(current===record.identity)return;
+    record.identity=current;
+    onFileChange?.(file);
+    for(const domain of new Set([...record.domains,...additional]))changed(domain);
+  }
+  let cursor:MapIterator<[string,FileRecord]>|undefined;
+  function startPolling(){
+    if(poll||closed)return;
+    // Native events are fast but may be coalesced or dropped during an atomic
+    // replacement, including after a directory is moved. Bound work per tick.
+    poll=setInterval(()=>{
+      const budget=nativeDisabled?files.size:Math.min(files.size,80);
+      for(let i=0;i<budget;i++){
+        cursor??=files.entries();
+        let item=cursor.next();
+        if(item.done){cursor=files.entries();item=cursor.next();}
+        if(item.done)break;
+        reconcile(...item.value);
+      }
+    },650);
+    poll.unref();
+  }
   function fallback() {
     if(closed||nativeDisabled)return;
     nativeDisabled=true;
     for(const item of directories.values())item.watcher.close();directories.clear();
-    // One metadata-only scan for the service, independent of open tabs. This
-    // also works when OS watcher limits are exhausted (EMFILE/ENOSPC).
-    poll=setInterval(()=>{
-      for(const [file,record] of files){const current=identity(file);if(current!==record.identity){record.identity=current;onFileChange?.(file);for(const domain of record.domains)changed(domain);}}
-    },1000);poll.unref();
+    startPolling();
   }
   function observe(input: string, domain: EditorDomain = 'source') {
     if (closed) return;
@@ -67,9 +88,20 @@ export function createEditorEvents(onFileChange?:(file:string)=>void) {
       try {
         const targets = priorTargets ?? new Map<string, Set<EditorDomain>>();
         const watcher = watch(directory, {persistent: false}, (_event, name) => {
-          const affected = name === null ? [...targets.values()] : [targets.get('*'), targets.get(String(name))];
-          if(affected.some(value=>value?.size))onFileChange?.(name===null?directory:resolve(directory,String(name)));
-          for (const domains of affected) for (const current of domains ?? []) changed(current);
+          const domains=new Set<EditorDomain>();
+          const affected=name===null?[...targets.values()]:[targets.get('*'),targets.get(String(name))];
+          for(const set of affected)for(const domain of set??[])domains.add(domain);
+          if(!domains.size)return;
+          const eventPath=name===null?directory:resolve(directory,String(name));
+          const record=files.get(eventPath);
+          if(record){reconcile(eventPath,record,domains);return;}
+          // A parent observation is a witness for its children. Other files
+          // in that parent may change without invalidating a selected clip.
+          if(!targets.has('*')){
+            for(const [file,entry] of files)if(file.startsWith(eventPath+sep))reconcile(file,entry);
+            return;
+          }
+          onFileChange?.(eventPath);for(const domain of domains)changed(domain);
         });
         item = {watcher, identity, targets}; directories.set(directory, item);
         watcher.on('error', () => {
@@ -83,7 +115,10 @@ export function createEditorEvents(onFileChange?:(file:string)=>void) {
   return {
     observe, changed,
     get sequence() {return sequence;},
-    subscribe(listener: (event: EditorEvent) => void) {listeners.add(listener); return () => {listeners.delete(listener);};},
+    subscribe(listener: (event: EditorEvent) => void) {
+      listeners.add(listener);startPolling();
+      return ()=>{listeners.delete(listener);if(!listeners.size&&!nativeDisabled&&poll){clearInterval(poll);poll=undefined;cursor=undefined;}};
+    },
     task(job: any, sample: any) {if (!closed) emit({type: 'task', job: job ? {...job} : null, sample: sample ? {...sample} : null});},
     close() {closed = true; if (timer) clearTimeout(timer);if(poll)clearInterval(poll); for (const {watcher} of directories.values()) watcher.close(); directories.clear();files.clear(); listeners.clear();},
   };
