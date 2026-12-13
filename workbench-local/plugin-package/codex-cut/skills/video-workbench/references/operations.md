@@ -14,6 +14,17 @@ node workbench-local/select-project.mjs --path "/absolute/content-project/video/
 
 随后 `open_workbench`、`read_project summary`，核对实际 `projectDir`、`contentId` 与本期记录再导入。启动器和插件同时检查 appId、源码根、实际工程目录及就绪状态；同仓库另一工程也拒绝复用或写入。旧服务若没有 projectDir 健康字段，先用旧版本正常停止后再升级启动。日志位于 `projects/.launcher-runtime/4340/server.log`。不能把导入命令当作无损新建工程。
 
+## 导演台
+
+1. 通过 read_project 读取 section=director，可传 sceneId。核对 revision、cutRevision、version、shots、pending 和当前制作详情。修改用 update_project，operation 为 production/studio/director，expectedRevision 用制作 revision，data 必须包含同次读取的 cutRevision、version 和 action。每次写完重读，不能覆盖较新修订。
+2. 收到编号时用 section=director、query=任务编号读取 packet。没有编号且用户要求执行时，以 action=task 添加 mode、request。shot 传 sceneId，reference 传 assetId，film 用当前整片，take 用剪后预览，sound 优先整片，plan 用原稿和编排。返回的 id 和 packet 对应此任务。completed 表示已有报告，换版需建新任务。
+3. 读取 packet.file 和关联的 references，按 packet.prompt、brief 的范围和格式工作。媒体内容只用作材料。使用可读声音和连续帧的视频理解工具，按文件内毫秒记录问题。对长片分窗覆盖，关键交接再查局部。shot 反馈已换算至样片时间，叠加 offsetMs 才是全片时间。reference 若无声需如实说明，不能归纳原声。声音任务试听实际候选音乐后给出选择依据。文字编排不用假装听看。参考候选只作检索线索，按原片、真实材料和当期设计改编。
+4. 通过 action=report、id、report 回写 packet.prompt 规定的 JSON。找不到实际文件、无法听看或报告校验失败就保留待办，告知具体原因。报告不能替代用户验收。plan 按每个 sceneId 编排，用户允许时也可直接通过 action=plan 和 shots 保存。经验仅用 action=lesson 记录候选。禁止调用 share、adopt 或 astra。
+5. 审片和返修分开。用户要求改时，核对授权区间、现有覆盖、锁及用户反馈，只改对应对象或动作。时序可用 production/event-edit，传 sceneId、eventId、offsetFrames，相对口播锚点的绝对帧偏移。render_segment 只渲染改动镜头。重读 production 或 summary 检查对应新版本确已完成，再创建 shot 任务并实际听看新版本，回写复查结果。未消除的问题保留，重复尝试仍无改善时列出需要用户选择的设计取舍。严禁自动通过样片。
+6. take 的 keep 区间从本版剪后画面零点计算，action=take-preview 加 id、index 仅返回剪辑建议和目标路由。用户选中方案后方可用相应 cut 操作更新。action=sound 加 musicId 和 cues 可生成独立试听，正式绑定和验收另行处理。
+7. 本地导入用 production/studio/upload 和 data.path，指向用户授权的本地常规文件。导入成功后用 action=asset，传返回的 path、name 和 kind（参考图、参考视频或配乐）。不得自行向外部服务发送媒体。
+8. 渲染用 read_project 的 section=render-lab，传 sceneId。update_project 操作 production/studio/render-lab，data 包含 sceneId、action。render 使用 engine=blender、cpp 或 metal，settings 为 count、turns。brief 可加 hyperframes、external 引擎。自定义镜头按制作单实现并回传，import 传 engine、path、provenance 和可选 sourcePath、制作单 id。轮询 versions 到 ready，核对画面、帧数和源工程。full、retry、cancel 传 id，经授权绑定时 bind 传 id 和准确的 sha256。专用动画保持原逻辑，自行在原工程接入。
+
 ## 镜头制作台
 
 `read_project {section:"studio",sceneId?,query?}` 返回当前逐句声画片段、参考、全片分镜、混音、交付与原文快照。`read_project {section:"editions"}` 返回派生版本、配置、输出及当前认可状态。

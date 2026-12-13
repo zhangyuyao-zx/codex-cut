@@ -1,4 +1,6 @@
 import {Router} from 'express';
+import {renderLabRoutes} from './render-lab';
+import {directorRoutes} from './director-routes';
 import {z} from 'zod';
 import {createWriteStream} from 'node:fs';
 import {copyFile,mkdir,unlink} from 'node:fs/promises';
@@ -22,9 +24,12 @@ import type {ProductionStore,Scene} from './production-store';
 import type {RenderLane} from './render-lane';
 import {saveObjectLayout} from './authored-objects';
 const exec=promisify(execFile);
-type Options={root:string;project:string;store:ProductionStore;lane:RenderLane;context:(sceneId?:string)=>Promise<any>;getCut:()=>Promise<{revision:number}>;guard:()=>Promise<void>;validate:(scenes:Scene[])=>Promise<void>;still:(c:any,frame:number,sceneId:string)=>Promise<string>};
-export function studioRoutes({root,project,store,lane,context,getCut,guard,validate,still}:Options){
+export type StudioOptions={root:string;project:string;store:ProductionStore;lane:RenderLane;context:(sceneId?:string)=>Promise<any>;getCut:()=>Promise<{revision:number}>;guard:()=>Promise<void>;validate:(scenes:Scene[])=>Promise<void>;still:(c:any,frame:number,sceneId:string)=>Promise<string>};
+export function studioRoutes(options:StudioOptions){
+  const {root,project,store,lane,context,getCut,guard,validate,still}=options;
   const router=Router(),dir=path.join(project,'production');
+  router.use('/render-lab',renderLabRoutes(options));
+  router.use('/director',directorRoutes(options));
   const light=async()=>({plan:await store.get(),cut:await getCut()});
   const sidecarOnly=new Set(['/still-review','/delivery','/delivery-event','/evidence-capture']);
   const post=(route:string,fn:(c:any,input:any)=>Promise<any>)=>router.post(route,async(req,res,next)=>{
@@ -36,7 +41,7 @@ export function studioRoutes({root,project,store,lane,context,getCut,guard,valid
   const mediaPath=(c:any)=>c.cut.preview?.revision===c.cut.revision?path.join(project,'cut',path.basename(c.cut.preview.provenance?.renderSource?.url??c.cut.preview.url)):undefined;
   router.post('/upload',async(req,res,next)=>{
     const name=String(req.query.name??''),ext=path.extname(name).toLowerCase();
-    if(!/^\.(png|jpe?g|webp|mp[34]|m4[av]|wav|aac|flac|ogg|aif|aiff|mov|webm|txt|md|pdf)$/.test(ext)){res.status(400).json({error:'不支持这种素材格式'});return;}
+    if(!/^\.(png|jpe?g|webp|mp[34]|m4[av]|wav|aac|flac|ogg|aif|aiff|mov|webm|txt|md|pdf|blend|zip)$/.test(ext)){res.status(400).json({error:'不支持这种素材格式'});return;}
     const file=path.join(dir,'imports',randomUUID()+ext);
     try{await guard();await mkdir(path.dirname(file),{recursive:true});let size=0;
       await pipeline(req,new Transform({transform(chunk,_,done){size+=chunk.length;done(size>2*1024**3?Error('文件超过 2 GB'):null,chunk);}}),createWriteStream(file,{flags:'wx'}));

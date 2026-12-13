@@ -7,14 +7,15 @@ import {ChromeIcon,useWorkbenchAppearance} from './WorkbenchChrome';
 import {VisualLibrary} from './VisualLibrary';
 import {Production} from './Production';
 import {Roughcut} from './Roughcut';
+import {DirectorDesk} from './DirectorDesk';
 import {CheckpointPanel} from './CheckpointPanel';
 
-type Workspace='cut'|'production'|'library';
+type Workspace='cut'|'production'|'library'|'director';
 function App(){
   const [mode,setMode]=useState<Workspace>(()=>{
-    try{const saved=localStorage.getItem('workbench.workspace');return saved==='production'||saved==='library'?saved:'cut';}catch{return 'cut';}
+    try{const saved=localStorage.getItem('workbench.workspace');return saved==='production'||saved==='director'||saved==='library'?saved:'cut';}catch{return 'cut';}
   });
-  const lastWorkspace=useRef<'cut'|'production'>('production');
+  const lastWorkspace=useRef<'cut'|'production'|'director'>('production');
   const [leftCollapsed,setLeftCollapsed]=useState(()=>window.innerWidth < 980),[rightCollapsed,setRightCollapsed]=useState(()=>window.innerWidth < 760);
   useEffect(()=>{
     const compact=window.matchMedia('(max-width:760px)');
@@ -41,8 +42,8 @@ function App(){
   if(!ready)return <div className="loading">{error||'正在打开工作台…'}</div>;
   return <div className="app" data-mode={mode} data-left-collapsed={leftCollapsed} data-right-collapsed={rightCollapsed} data-solid={solid}>
     <header className="app-header">
-      <div className="brand"><span className="brand-mark" aria-hidden="true">C</span><div><strong>Codex Cut</strong><small>本地视频工作台</small></div></div>
-      <nav className="workspace-tabs" aria-label="工作区">{([['cut','剪辑'],['production','制作与审阅']] as const).map(([id,label])=><button key={id} aria-current={mode===id?'page':undefined} disabled={navigationBlocked} className={mode===id?'active':''} onClick={()=>setMode(id)}>{label}</button>)}</nav>
+      <div className="brand"><span className="brand-mark" aria-hidden="true">C</span><div><strong>Codex Cut</strong><small>本地视频工作台 · 0.7</small></div></div>
+      <nav className="workspace-tabs" aria-label="工作区">{([['cut','剪辑'],['production','制作与审阅'],['director','导演台']] as const).map(([id,label])=><button key={id} aria-current={mode===id?'page':undefined} disabled={navigationBlocked} className={mode===id?'active':''} onClick={()=>setMode(id)}>{label}</button>)}</nav>
       <div className="shell-tools">
         <span className={'editor-save-status'+(hasDraft?' is-dirty':'')}><i/>{hasDraft?'未保存':'已保存到本机'}</span>
         <button className={'resource-entry'+(mode==='library'?' active':'')} aria-label={mode==='library'?'返回视频工作区':'打开资源'} aria-pressed={mode==='library'} disabled={navigationBlocked} onClick={()=>setMode(mode==='library'?lastWorkspace.current:'library')}>{mode==='library'?'返回视频':'资源'}</button>
@@ -55,7 +56,7 @@ function App(){
       </div>
     </header>
     {checkpointOpen&&<CheckpointPanel api={api} hasDraft={hasDraft} onClose={()=>setCheckpointOpen(false)}/>}
-    {mode==='library'?<VisualLibrary api={api} onDirtyChange={setLibraryDirty} onBusyChange={setResourceBusy} onOpenScene={()=>setMode('production')}/>:mode==='production'?<Production api={api} token={token.current} onDirtyChange={setProductionDirty}/>:<Roughcut api={api} token={token.current} onDirtyChange={setCutDirty}/>}
+    {mode==='director'?<DirectorDesk api={api} token={token.current} onDirty={setProductionDirty} onStudio={()=>setMode('production')}/>:mode==='library'?<VisualLibrary api={api} onDirtyChange={setLibraryDirty} onBusyChange={setResourceBusy} onOpenScene={()=>setMode('production')}/>:mode==='production'?<Production api={api} token={token.current} onDirtyChange={setProductionDirty}/>:<Roughcut api={api} token={token.current} onDirtyChange={setCutDirty}/>}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

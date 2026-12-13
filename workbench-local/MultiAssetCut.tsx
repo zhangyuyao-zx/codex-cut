@@ -1,3 +1,4 @@
+import {ReviewVideo} from './ReviewVideo';
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   CUT_FPS,
@@ -673,7 +674,7 @@ export function MultiAssetCut({ state, api, onRefresh, compact = false, onDirtyC
       </div>
       <FittedCanvas className="cut-preview-fit">
       <div className="multi-asset-preview-stage">
-        {previewMode==='cut'&&previewCurrent&&state.preview?<video ref={continuousVideo} src={state.preview.url} controls
+        {previewMode==='cut'&&previewCurrent&&state.preview?<ReviewVideo ref={continuousVideo} src={state.preview.url} controls
           style={{width:'100%',height:'100%',objectFit:'contain'}}
           onLoadedMetadata={e=>{e.currentTarget.currentTime=continuousFrame/CUT_FPS;}}
           onTimeUpdate={e=>{const f=Math.round(e.currentTarget.currentTime*CUT_FPS);setContinuousFrame(f);
@@ -686,7 +687,7 @@ export function MultiAssetCut({ state, api, onRefresh, compact = false, onDirtyC
               className={previewGeometry ? "multi-asset-preview-crop" : "multi-asset-preview-measure-crop"}
               style={previewGeometry ? previewCropStyle : undefined}
             >
-              <video
+              <ReviewVideo
                 ref={previewVideo}
                 key={`${draft.id}-${previewSource}`}
                 src={previewSource}

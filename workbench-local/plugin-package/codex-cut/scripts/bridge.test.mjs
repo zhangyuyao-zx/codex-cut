@@ -71,7 +71,7 @@ function mockService(t,{dirty=false,productionRevision=7,cutRevision=13,libraryR
  const state={revision:libraryRevision,assets:[],packs:[],references:[],favorites:[],active:null,...library};
  globalThis.fetch=async(url,options={})=>{
   const pathname=new URL(url).pathname,body=options.body?JSON.parse(options.body):undefined;calls.push({path:pathname,query:new URL(url).search,method:options.method??'GET',body,headers:options.headers});
-  const output=pathname==='/api/health'?{appId:'codex-local-video-workbench',ready:true,root,projectDir:projectDirectory(root)}:
+  const output=pathname==='/api/health'?{appId:'codex-local-video-workbench',ready:true,root,directorWorkflowVersion:1,projectDir:projectDirectory(root)}:
    pathname==='/api/production'?{plan:{revision:productionRevision},selection:{hasUnsavedChanges:dirty,sceneId:'existing-scene'},...production}:
    pathname==='/api/production/context'?scopedProduction:
    pathname==='/api/cut'&&options.method!=='POST'?{revision:cutRevision}:
@@ -333,4 +333,18 @@ test('studio receipts require user evidence and derivatives keep independent bas
  const write=calls.findLast(c=>c.method==='POST');assert.equal(write.path,'/api/production/studio/edition-approve');
  assert.equal(write.body.expectedRevision,4);assert.equal(write.body.expectedPlanRevision,7);assert.equal(write.body.expectedCutRevision,13);
  assert.equal(write.body.basis,'明确原话');assert.equal(write.body.actor,undefined);assert.equal(write.body.userConfirmed,undefined);
+});
+
+test('director packets are scoped, reports preserve actor and cloud calls and adoption stay in the workbench',async t=>{
+ const {calls}=mockService(t);
+ const operation='production/studio/director';
+ await invoke('read_project',{section:'director',query:'id-a',sceneId:'s/1'});
+ assert.equal(calls.at(-1).query,'?sceneId=s%2F1&taskId=id-a');
+ await invoke('read_project',{section:'render-lab',sceneId:'s/1'});
+ assert.equal(calls.at(-1).path,'/api/production/studio/render-lab');
+ for(const action of ['adopt','share','withdraw','astra'])await assert.rejects(invoke('update_project',{operation,expectedRevision:7,data:{action,actor:'user'}}),/仅|用户/);
+ await invoke('update_project',{operation,expectedRevision:7,data:{action:'report',version:2,cutRevision:13,actor:'user'}});
+ assert.equal(calls.at(-1).body.actor,'codex');
+ assert.equal(calls.at(-1).body.cutRevision,13);
+ assert.equal(calls.filter(r=>r.method==='POST').length,1);
 });

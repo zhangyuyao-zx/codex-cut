@@ -74,6 +74,7 @@ import {createFilmReviewStore,filmReviewInputSchema,type FilmReviewScene} from '
 import {compositionComparisons} from './film-direction';
 import {createEditorEvents} from './editor-events';
 import {studioRoutes} from './studio-routes';
+import {readOptional} from './studio-files';
 import {describeStoryboardStills} from '../tools/dots-production/studio.mjs';
 import {editableProgram} from './studio-direction';
 import {createObjectProvider} from './authored-objects';
@@ -1225,6 +1226,8 @@ export async function productionRoutes(
       const descriptor=scene.program?await sceneModules.detail(scene.program.moduleId):null;
       const current=sceneEvents(scene,check.words,range.startMs,range.endMs,descriptor?.visualAsset?.cues).events.find(e=>e.id===req.body.eventId);
       if(!current)throw Error('动作不存在，请重新读取当前段落');
+      if(req.body.actor==='codex'&&(scene.editor?.eventTimings?.[current.id]||scene.editor?.locks?.length||scene.editor?.objectLocks?.length))
+        throw Error('请保留已有动作时序和锁定对象，由用户在制作页调整');
       const edited=structuredClone(scene);edited.editor={overrides:{},locks:[],...edited.editor};
       const timings={...edited.editor.eventTimings};let key=current.id;
       if(req.body.wordId!==undefined){
@@ -1418,7 +1421,18 @@ export async function productionRoutes(
         f.timeMs > (target.end * 1000) / 30 + 1
       )
         throw Error("反馈时间不属于所选段落，请重新定位");
+      if (f.endMs!=null && (f.endMs<f.timeMs || f.endMs>target.end*1000/30+1)) throw Error('请选择当前镜头内的时间范围');
+      if (f.renderId && !target.history.some(r=>r.current && r.status==='done' && r.id===f.renderId)) throw Error('反馈对应的样片已更新');
+      if(f.referenceId){
+        const journal=await readOptional<{assets:{id:string;kind:string}[]}>(resolve(dir,'director','journal.json'));
+        if(!journal?.assets.some(a=>a.id===f.referenceId&&a.kind==='参考图'))throw Error('参照图片不属于当前工程');
+      }
+      if (f.objectId && !c.sceneEditors[f.sceneId]?.objects.some((o:any)=>o.id===f.objectId)) throw Error('所选画面对象已变化');
+      if (f.wordId && !c.resolved.words.some(w=>w.sourceId===f.wordId && w.startMs>=target.from*1000/30-17 && w.startMs<target.end*1000/30+17)) throw Error('所选词已变化');
       await store.addFeedback(req.body.expectedRevision, {
+        ...(f.endMs!=null?{endMs:f.endMs}:{}), ...(f.renderId?{renderId:f.renderId}:{}),
+        ...(f.objectId?{objectId:f.objectId}:{}), ...(f.wordId?{wordId:f.wordId}:{}),
+        ...(f.box?{box:f.box}:{}), ...(f.referenceId?{referenceId:f.referenceId}:{}),
         id: randomUUID(),
         sceneId: f.sceneId,
         timeMs: f.timeMs,

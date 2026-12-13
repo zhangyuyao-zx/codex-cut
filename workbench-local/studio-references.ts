@@ -12,6 +12,15 @@ export async function referenceCatalog(root:string,project:string,c:any){
   const add=(item:any)=>{if(item.id&&item.file&&item.sha256&&item.to>item.from&&item.acceptanceScope&&item.kind!=='failure')rows.set(item.id,item);};
   for(const r of data?.entries??[])if(r.media)add({...r,file:path.resolve(path.dirname(registry!),r.media.file),sha256:r.media.sha256,from:r.media.fromSeconds,to:r.media.toSeconds,sourceCode:r.sourceCode?path.resolve(path.dirname(registry!),r.sourceCode):undefined});
   for(const [id,raw] of Object.entries(book?.references??{})){const r=raw as any;add({...r,id,file:path.resolve(dir,r.file)});}
+  const journal=await readOptional<any>(path.join(dir,'director','journal.json'));
+  for(const r of journal?.lessons??[]){
+    if(!r.adopted||r.category==='否决案例'||!r.source)continue;
+    const relative=/^\/production-media\/(imports\/[\w-]+\.(?:mp4|mov|webm)|renders\/[\w-]+\/review\.mp4)$/.exec(r.source.url)?.[1];
+    if(!relative)continue;
+    add({id:'learned-'+r.id,file:path.join(dir,relative),sha256:r.source.sha256,from:0,to:r.source.durationMs/1000,
+      label:r.title,learn:r.motion,acceptanceScope:'本片采用的创作经验，仅作参考',avoid:r.avoid,
+      adaptation:{useWhen:r.when,avoid:r.avoid,eventSequence:[r.composition,r.motion,r.transition],replace:[r.implementation]}});
+  }
   for(const r of c.segmentReviews){
     const a=r.approved,shot=c.plan.scenes.find((s:any)=>s.id===r.sceneId);
     if(!a?.current||!a.url||a.status!=='done'||!shot?.program)continue;

@@ -1,6 +1,7 @@
-import {readFile, realpath, access} from 'node:fs/promises';
+import {readFile, realpath, access, lstat} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {resolve, dirname} from 'node:path';
+import {resolve, dirname,basename,isAbsolute} from 'node:path';
+import {createReadStream} from 'node:fs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createInterface} from 'node:readline';
@@ -18,7 +19,7 @@ export function productionRuntimeStatus(health){
   nextAction:actual>=expected?'按当前工程保存的协议继续。':'运行进程尚未加载新版制作入口；当前旧工程可继续。新建制作前在任务停止且编辑已保存后更新服务，勿打断在途影片。'};
 }
 const productionOps=['scenes','parameters','rebase','request','feedback','resolve-feedback','undo','cancel-render','visual-asset','style-pack','follow-style','storyboard','visual-review','animation-templates/save','animation-templates/preview','animation-templates/apply','editor/command','editor/undo','editor/redo','event-edit','soundtrack'];
-const studioOps=['shots','scene','evidence-capture','evidence-apply','still','still-review','mix','mix-picture','mix-bind','delivery','delivery-event','edition-save','edition-render','edition-approve'];
+const studioOps=['director','render-lab','upload','shots','scene','evidence-capture','evidence-apply','still','still-review','mix','mix-picture','mix-bind','delivery','delivery-event','edition-save','edition-render','edition-approve'];
 productionOps.push(...studioOps.map(name=>'studio/'+name));
 const cutOps=['script','narration/replace','import','ranges','clips','split','transcript','transcribe','render','undo'];
 const checkpointOps=['create','verify','restore'];
@@ -32,8 +33,8 @@ const member=obj({id:memberId,version:memberVersion},['id','version']);
 export const tools=[
  {name:'workbench_status',description:'Check this machine’s configured Codex Cut workbench and running service. Does not start it or modify a project.',inputSchema:obj({}),annotations:{readOnlyHint:true}},
  {name:'open_workbench',description:'Start/reuse the existing local workbench and return its URL. Open that URL in the Codex browser panel. Never imports or resets a project.',inputSchema:obj({}),annotations:{readOnlyHint:false,destructiveHint:false}},
- {name:'read_project',description:'Read project state, storyboard, visual resources, saved animations or references. Scoped production includes actual narration, local word timings and referenceStudy: the selected shot video, source implementation and adaptation guidance. animations reads the existing saved-animation catalog with cue definitions. visual-asset/style-pack require member:{id,version} (or id and version). library contains new ready assets/packs; component is historical compatibility. checkpoints reads paired code/project backups and task status. Studio reads pre-animation stills, sentence playback, evidence, references, sound mixes and exact delivery receipts. Editions reads separately versioned renditions. Read summary before edits.',inputSchema:obj({section:{type:'string',enum:['summary','cut','production','library','component','visual-library','visual-asset','style-pack','references','storyboard','studio','editions','animations','checkpoints']},sceneId:str,query:{type:'string'},componentId:str,member,id:memberId,version:memberVersion}),annotations:{readOnlyHint:true}},
- {name:'update_project',description:'Apply an allowlisted revision-checked change. Read expectedRevision from the same domain: cut, production, or visual-library. Production edits preserve user drafts/locks; library writes do not replace local drafts. Asset visual/reuse checks are receipts, not user acceptance; ready status is selected only by the user in the workbench. checkpoints/create names a paired saved version; verify/restore use its id, and restore always creates a new copy. Checkpoint operations use production revision. No arbitrary HTTP/shell commands.',inputSchema:obj({operation:{type:'string',enum:operations},expectedRevision:rev,data:{type:'object'}},['operation','expectedRevision','data']),annotations:{readOnlyHint:false,destructiveHint:true}},
+ {name:'read_project',description:'Read project state, storyboard, visual resources, saved animations or references. Scoped production includes actual narration, local word timings and referenceStudy: the selected shot video, source implementation and adaptation guidance. animations reads the existing saved-animation catalog with cue definitions. visual-asset/style-pack require member:{id,version} (or id and version). library contains new ready assets/packs; component is historical compatibility. checkpoints reads paired code/project backups and task status. Studio reads pre-animation stills, sentence playback, evidence, references, sound mixes and exact delivery receipts. Editions reads separately versioned renditions. Director reads current plans, prior lessons, pending review tasks and reference briefs; query=task UUID returns the exact media packet. render-lab reads the render queue and outputs. Read summary before edits.',inputSchema:obj({section:{type:'string',enum:['summary','cut','production','library','component','visual-library','visual-asset','style-pack','references','storyboard','studio','director','render-lab','editions','animations','checkpoints']},sceneId:str,query:{type:'string'},componentId:str,member,id:memberId,version:memberVersion}),annotations:{readOnlyHint:true}},
+ {name:'update_project',description:'Apply an allowlisted revision-checked change. Read expectedRevision from the same domain: cut, production, or visual-library. Production edits preserve user drafts/locks; library writes do not replace local drafts. Asset visual/reuse checks are receipts, not user acceptance; ready status is selected only by the user in the workbench. checkpoints/create names a paired saved version; verify/restore use its id, and restore always creates a new copy. Checkpoint operations use production revision. production/studio/director creates tasks and accepts timestamped reports only after actual audiovisual inspection. production/studio/upload copies an explicit file. production/studio/render-lab manages render jobs. No arbitrary HTTP/shell commands.',inputSchema:obj({operation:{type:'string',enum:operations},expectedRevision:rev,data:{type:'object'}},['operation','expectedRevision','data']),annotations:{readOnlyHint:false,destructiveHint:true}},
  {name:'render_segment',description:'Render one authored visual paragraph with narration. Dots schema 2 requires explicit user approval of its current static design image first; see WORKFLOW studio frame/approve-frame. Returns a background task; poll read_project. Does not approve the video.',inputSchema:obj({sceneId:str,expectedRevision:rev},['sceneId','expectedRevision']),annotations:{readOnlyHint:false,destructiveHint:false}},
  {name:'approve_segment',description:'Record the USER’s explicit acceptance of this exact rendered version. Never use for self-review, inferred approval, tests on the real project, or approval of a plan instead of its movie.',inputSchema:obj({sceneId:str,key:str,renderId:str,userConfirmed:{type:'boolean',const:true}},['sceneId','key','renderId','userConfirmed']),annotations:{readOnlyHint:false,destructiveHint:false}},
  {name:'assemble_video',description:'Assemble all currently approved paragraphs without regenerating their pictures, with the current continuous mastered soundtrack or original cut audio. Requires all paragraphs current and approved. Final film still needs user review.',inputSchema:obj({expectedRevision:rev},['expectedRevision']),annotations:{readOnlyHint:false,destructiveHint:false}},
@@ -90,6 +91,12 @@ async function mutate(path,data,{domain='production'}={}){
    if(!Number.isSafeInteger(expectedEditionRevision))throw Error('请读取 editions 并提供 expectedEditionRevision');
    data={...rest,expectedPlanRevision:data.expectedRevision,expectedRevision:expectedEditionRevision};
  }
+ if(path==='production/studio/upload'){
+   if(typeof data.path!=='string'||!isAbsolute(data.path)||!/\.(?:mp4|m4v|webm|mov|png|jpe?g|webp|wav|m4a|mp3|flac|ogg|aac|aiff?|zip|blend)$/i.test(data.path))throw Error('请指定本次授权导入的本地媒体、.blend 或 .zip');
+   const st=await lstat(data.path);
+   if(!st.isFile()||!st.size||st.size>2*1024**3)throw Error('仅可导入 2GB 内的非空常规文件');
+   return json('/api/'+path+'?name='+encodeURIComponent(basename(data.path)),{method:'POST',headers:{'content-type':'application/octet-stream','x-workbench-token':token,'x-workbench-project-dir':encodeURIComponent(identity.projectDir)},body:createReadStream(data.path),duplex:'half'});
+ }
  const output=await json('/api/'+path,{method:'POST',headers:{'content-type':'application/json','x-workbench-token':token,'x-workbench-project-dir':encodeURIComponent(identity.projectDir)},body:JSON.stringify(data)});
  return output.plan?summary(output,identity):domain==='library'?{...output,projectSelection:c.selection}:output;
 }
@@ -113,6 +120,7 @@ function validate(name,args){
  validateValue(tool.inputSchema,args,'arguments');
  if(name==='read_project'&&['visual-asset','style-pack'].includes(args.section))readMember(args);
  if(name==='update_project'){
+  if(args.operation==='production/studio/director'&&!['task','cancel','report','plan','asset','lesson','sound','take-preview'].includes(args.data.action))throw Error('请由用户在导演台选择跨项目经验或独立 API');
   if(Object.hasOwn(args.data,'userConfirmed')&&!isStudioDecision(args.operation,args.data))throw Error('update_project 不能代替用户选定资产或风格包；请由用户在工作台明确选择');
   if(args.operation==='visual-library/asset-review'&&args.data.review?.kind==='accepted')throw Error('资产检查记录只能是 visual/reuse；模型自评不等于用户选定');
  }
@@ -134,6 +142,13 @@ export async function invoke(name,args={}){
  }
  const identity=await healthy();
  if(name==='read_project'){
+  if(args.section==='director'||args.section==='render-lab'){
+    if(!identity.directorWorkflowVersion)throw Error('正在运行的服务需要更新到 0.7.0');
+    const params=new URLSearchParams();
+    if(args.sceneId)params.set('sceneId',args.sceneId);
+    if(args.section==='director'&&args.query)params.set('taskId',args.query);
+    return json('/api/production/studio/'+args.section+'?'+params);
+  }
   if(args.section==='studio'){const query=new URLSearchParams();if(args.sceneId)query.set('sceneId',args.sceneId);if(args.query)query.set('query',args.query);return json('/api/production/studio?'+query);}
   if(args.section==='editions')return json('/api/production/studio/editions');
   if(args.section==='checkpoints')return json('/api/checkpoints');
@@ -170,7 +185,7 @@ async function respond(request){
  if(request.id===undefined)return;
  try{
   let result;
-  if(request.method==='initialize')result={protocolVersion:request.params?.protocolVersion||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'codex-cut',version:'0.4.0'}};
+  if(request.method==='initialize')result={protocolVersion:request.params?.protocolVersion||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'codex-cut',version:'0.7.0'}};
   else if(request.method==='ping')result={};
   else if(request.method==='tools/list')result={tools};
   else if(request.method==='tools/call'){

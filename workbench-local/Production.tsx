@@ -1,3 +1,4 @@
+import {ReviewVideo} from './ReviewVideo';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SceneModulePreview } from "./SceneModulePreview";
 import {ActionReview} from "./ActionReview";
@@ -512,7 +513,7 @@ export function Production({
     if (event.code === 'Space') {
       event.preventDefault();
       if (view === 'scene' && scenePlayer.current) {const p = scenePlayer.current; if (p.isPlaying()) p.pause(); else p.play();}
-      else if (video.current) {if (video.current.paused) void video.current.play().catch(() => {}); else video.current.pause();}
+      else if (video.current) {if (video.current.paused) void video.current.play().catch(e=>{if(e.name!=='AbortError')setError('预览未能开始播放，请检查播放器提示或点击播放。');}); else video.current.pause();}
     }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault(); const delta = event.key === 'ArrowRight' ? 1 : -1;
@@ -1041,7 +1042,7 @@ export function Production({
             ) : view === "scene" ? (
               <div className="empty">当前段落尚无可用预览。</div>
             ) : videoSrc ? (
-              <video
+              <ReviewVideo
                 ref={video}
                 controls
                 key={videoSrc}
@@ -1060,7 +1061,7 @@ export function Production({
                   }
                   setTime(e.currentTarget.currentTime + offset);
                 }}
-                onPlay={() => {
+                onPlaying={() => {
                   if (view === "sample" && playbackTask?.id)
                     setViewedSampleId(playbackTask.id);
                 }}
@@ -1068,7 +1069,7 @@ export function Production({
                   if (
                     view === "sample" &&
                     playbackTask?.id &&
-                    e.currentTarget.currentTime > 0
+                    !e.currentTarget.paused && !e.currentTarget.seeking && e.currentTarget.readyState>=2 && e.currentTarget.currentTime > 0
                   )
                     setViewedSampleId(playbackTask.id);
                   setTime(

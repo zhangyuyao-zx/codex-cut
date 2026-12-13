@@ -34,7 +34,7 @@ const app = express(),
 // Acquire exclusive ownership before recovering a previous process's task state.
 let ready = false, stopping = false;
 app.get("/api/health", (_req, res) => res.status(ready ? 200 : 503).json({
-  appId: "codex-local-video-workbench", root, projectDir:dir, contentId:contentIdentity?.contentId??null, projectName:contentIdentity?.name??null, pid: process.pid, ready, version,studioWorkflowVersion:1, productionAuthoringGateVersion: AUTHORING_GATE_VERSION,
+  appId: "codex-local-video-workbench", root, projectDir:dir, contentId:contentIdentity?.contentId??null, projectName:contentIdentity?.name??null, pid: process.pid, ready, version,studioWorkflowVersion:1, directorWorkflowVersion:1, productionAuthoringGateVersion: AUTHORING_GATE_VERSION,
 }));
 app.use((_req, res, next) =>
   ready ? next() : res.status(503).json({ error: "工作台正在启动或停止，请稍后重新打开" }),
@@ -75,7 +75,7 @@ app.use("/api", (req, res, next) => {
         return res.status(409).json({error:'当前工程与请求时读取的工程不同，请重新核对项目后操作'});
     } catch { return res.status(400).json({error:'工程身份标记无效'}); }
   }
-  if (req.method !== "GET" && req.headers["x-workbench-token"] !== token) {
+  if (!["GET","HEAD"].includes(req.method) && req.headers["x-workbench-token"] !== token) {
     res.status(403).json({ error: "Invalid token" });
     return;
   }

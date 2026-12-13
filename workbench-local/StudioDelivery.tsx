@@ -1,3 +1,4 @@
+import {ReviewVideo} from './ReviewVideo';
 import React,{useRef,useState} from 'react';
 import type {StudioCall,StudioUpload} from './StudioEvidence';
 import type {Mix} from './studio-mixer';
@@ -24,7 +25,7 @@ export function StudioMixer({mixes,call,upload,disabled}:{mixes:(Mix&{picture?:a
         {recorded.stems.map(s=><div key={s.id}><label>单听{names[s.role]} · {s.gainDb} dB · {s.muted?'静音':s.offsetMs+'ms起'}{s.solo?<audio ref={element=>{soloAudio.current[s.role]=element;}} key={recorded.id+'-'+s.role} controls src={s.solo.url} onPlay={e=>{audio.current?.pause();for(const item of Object.values(soloAudio.current))if(item&&item!==e.currentTarget)item.pause();}}/>:<p className="hint">此旧版未保存处理后单轨。用这些分轨继续调并生成新版，即可单听实际增益、静音、延迟与裁尾后的声音。</p>}</label>{s.solo&&<button onClick={()=>{const item=soloAudio.current[s.role];if(item){item.currentTime=Math.min(seek,item.duration||seek);void item.play().catch(()=>{});}}}>从对比起点单听{names[s.role]}</button>}<small><a href={s.url} target="_blank" rel="noreferrer">原始分轨 · {s.name}</a> · SHA {s.sha256.slice(0,14)}</small></div>)}
         <div className="studio-actions"><button disabled={disabled} onClick={()=>{setDraft(Object.assign(empty(),Object.fromEntries(recorded.stems.map(s=>[s.role,{stemId:s.id,gainDb:s.gainDb,offsetMs:s.offsetMs,muted:s.muted,name:s.name}]))));setName(recorded.name+' 修订');setBaseMixId(recorded.id);setA(recorded.id);}}>用这些分轨继续调</button>
         <button disabled={disabled} onClick={()=>void call('mix-picture',{id:recorded.id,sha256:recorded.sha256}).catch(()=>{})}>与当前成片画面合听</button><button disabled={disabled} onClick={()=>void call('mix-bind',{id:recorded.id,sha256:recorded.sha256}).catch(()=>{})}>采用此版母带</button></div>
-        {recorded.picture&&<video controls src={recorded.picture.url}/>}</>}
+        {recorded.picture&&<ReviewVideo controls src={recorded.picture.url}/>}</>}
     </>}
   </section>;
 }

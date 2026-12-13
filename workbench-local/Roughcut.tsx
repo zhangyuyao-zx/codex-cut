@@ -1,3 +1,4 @@
+import {ReviewVideo} from './ReviewVideo';
 import {NativeInputPanel} from './NativeInputPanel';
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -415,7 +416,7 @@ export function Roughcut({
         </div>
         <FittedCanvas>
           {s.asset ? (
-            <video
+            <ReviewVideo
               ref={video}
               key={mode === "source" ? s.asset.url : s.preview?.url}
               src={mode === "source" ? s.asset.url : s.preview?.url}

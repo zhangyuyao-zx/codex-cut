@@ -1,0 +1,29 @@
+.render-lab article {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.render-lab textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #bbc5bd;
+  border-radius: 5px;
+  font: inherit;
+  color: inherit;
+  background: #fff;
+}
+.render-lab input[type='file'] {
+  width: 100%;
+  font-size: 12px;
+}
+.render-lab video {
+  border-radius: 5px;
+  aspect-ratio: 16/9;
+}
+.render-lab .studio-actions {
+  gap: 7px;
+}
