@@ -1,0 +1,19 @@
+.app .storage-panel {box-sizing:border-box;width:min(560px,calc(100vw - 28px));padding:24px;color:var(--wb-text);background:var(--wb-glass-panel);font-size:14px;font-variant-numeric:tabular-nums;}
+.app .storage-panel small,.storage-panel .storage-help,.storage-panel .storage-overview p {font-size:12px;color:var(--wb-text-soft);}
+.app .storage-panel section.storage-overview {margin:16px 0 8px;padding:16px;background:var(--wb-blue-soft);border-color:var(--wb-blue-line);}
+.storage-panel h3 {overflow-wrap:anywhere;}
+.storage-panel .storage-overview p {margin:10px 0 0;}
+.storage-panel .storage-totals {display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;}
+.storage-panel .storage-totals strong {display:block;margin-top:5px;font-size:clamp(19px,4vw,25px);line-height:1.15;letter-spacing:-.02em;}
+.storage-panel .storage-totals div+div strong {color:#126041;}
+.storage-panel dl {margin:0;}
+.storage-panel dl>div,.storage-panel .storage-projects>div {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid var(--wb-line);}
+.storage-panel dd,.storage-panel .storage-projects b {margin:0;font-weight:600;white-space:nowrap;}
+.storage-panel dt small,.storage-panel .storage-projects small {display:block;margin-top:4px;line-height:1.4;}
+.storage-panel .storage-projects {margin-top:14px;}
+.storage-panel .storage-projects summary {cursor:pointer;color:#235cae;}
+.storage-panel .storage-projects>div {font-size:13px;overflow-wrap:anywhere;}
+.storage-panel [role="alert"] {color:var(--wb-danger);}
+.storage-panel [role="status"] {color:#126041;}
+.storage-panel .checkpoint-actions {justify-content:flex-end;}
+@media (max-width:480px) {.app .storage-panel {padding:15px;max-height:calc(100vh - 24px);}}

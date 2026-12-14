@@ -1,9 +1,10 @@
+import {ephemeralBundle, withRenderWorkspace} from './render-storage';
 import {remotionRuntime, runtimeCommand} from "./runtime-paths";
 import {AUTHORING_GATE_VERSION} from './production-authoring';
 import express from "express";
 import { createServer } from "vite";
 import { resolve } from "node:path";
-import { mkdir, copyFile, readFile, writeFile, access } from "node:fs/promises";
+import { mkdir, copyFile, readFile, writeFile, access, rename } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -64,7 +65,7 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: "5mb" }));
 app.get("/api/bootstrap", async (_req, res) =>
-  res.json({ token, project: await store.get(), base, job, capabilities:{checkpoints:true} }),
+  res.json({ token, project: await store.get(), base, job, capabilities:{checkpoints:true,storage:true} }),
 );
 let activeMutations=0;
 app.use("/api", (req, res, next) => {
@@ -80,7 +81,7 @@ app.use("/api", (req, res, next) => {
     return;
   }
   if (req.method !== 'GET' && checkpoints.isBusy()) {
-    res.status(409).json({error:'正在备份、校验或恢复，请等待完成后再修改工程'});
+    res.status(409).json({error:'正在维护存储或备份，请等待完成后再修改工程'});
     return;
   }
   if(req.method!=='GET' && !req.path.startsWith('/checkpoints/')) {
@@ -103,9 +104,9 @@ const cut = await roughcutRoutes(resolve(dir, "cut"));
 app.use("/api/cut", cut);
 app.use("/cut-media", express.static(resolve(dir, "cut")));
 const checkpoints=checkpointRoutes({repo:root,project:dir,assertIdle:async()=>{
-  if(activeMutations) throw Error('工程操作尚未完成，请稍后再备份');
-  if(visualLibrary.isBusy()) throw Error('视觉资产仍在处理，请完成或取消后再备份');
-  if(job?.status==='rendering' || await cut.isBusy()) throw Error('剪辑或转写正在处理，请完成后再备份');
+  if(activeMutations) throw Error('工程操作尚未完成，请稍后再试');
+  if(visualLibrary.isBusy()) throw Error('视觉资产仍在处理，请完成或取消后再试');
+  if(job?.status==='rendering' || await cut.isBusy()) throw Error('剪辑或转写正在处理，请完成后再试');
   await production.assertCheckpointReady();
 }});
 app.use('/api/checkpoints',checkpoints);
@@ -163,11 +164,15 @@ app.post("/api/export", async (_req, res, next) => {
   }
 });
 async function render(project: any) {
+  return withRenderWorkspace(dir, scratch => renderExport(project, scratch));
+}
+async function renderExport(project: any, scratch: string) {
   const { bundle } = await import("@remotion/bundler");
   const { selectComposition, renderMedia } = await import("@remotion/renderer");
   const out = resolve(dir, "exports");
   await mkdir(out, { recursive: true });
   const serveUrl = await bundle({
+    ...ephemeralBundle(scratch),
     entryPoint: resolve(root, "workbench-local/render-entry.tsx"),
     publicDir: media,
   });
@@ -184,7 +189,7 @@ async function render(project: any) {
     ...runtime,
   });
   const filename = `sample-r${project.revision}-${Date.now()}.mp4`;
-  const picture = resolve(out, ".picture-" + filename);
+  const picture = resolve(scratch, "picture.mp4");
   await renderMedia({
     serveUrl,
     composition,
@@ -215,8 +220,9 @@ async function render(project: any) {
     String(341 / 30),
     "-movflags",
     "+faststart",
-    resolve(out, filename),
+    resolve(scratch, filename),
   ]);
+  await rename(resolve(scratch, filename), resolve(out, filename));
   job = { ...job, status: "done", progress: 1, url: "/exports/" + filename };
   await writeFile(
     resolve(out, filename + ".json"),
@@ -259,12 +265,28 @@ app.use((req,res,next)=>{
   next();
 });
 app.use(vite.middlewares);
+// No background daemon. Retry a deferred pass while the local workbench is open.
+let nextMaintenance=0;
+async function maintainWhenIdle() {
+  if (stopping || checkpoints.isBusy() || Date.now()<nextMaintenance) return;
+  try {
+    const result=await checkpoints.autoClean();
+    nextMaintenance=Date.now()+86_400_000;
+    if (result.count) console.log('存储维护完成',result);
+  } catch (error) {
+    nextMaintenance=Date.now()+3_600_000;
+    console.warn('本次存储维护已跳过',error instanceof Error?error.message:String(error));
+  }
+}
+await maintainWhenIdle();
+const maintenanceTimer=setInterval(maintainWhenIdle,3_600_000).unref();
 ready = true;
 console.log(`Workbench http://127.0.0.1:${port}`);
 
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  clearInterval(maintenanceTimer);
   ready = false;
   await checkpoints.waitForIdle();
   await production.shutdown();

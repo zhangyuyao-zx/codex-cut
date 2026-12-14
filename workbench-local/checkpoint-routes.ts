@@ -1,4 +1,5 @@
 import {Router} from 'express';
+import {maintainStorage, siblingProjects, storageReport} from './storage-policy';
 import {randomUUID} from 'node:crypto';
 import {lstat,mkdir,readdir,realpath} from 'node:fs/promises';
 import path from 'node:path';
@@ -36,6 +37,29 @@ export function checkpointRoutes(options:{repo:string;project:string;directory?:
     }
     return items.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   }
+  async function clean(token?:string) {
+    if (reserved) throw Error('备份或存储管理正在运行，请稍后再试');
+    reserved=true;
+    const operation=(async()=>{
+      await options.assertIdle();
+      return maintainStorage(options.repo,options.project,token);
+    })();
+    pending=operation.then(()=>{},()=>{});
+    try {return await operation;} finally {reserved=false;}
+  }
+  router.get('/storage',async(_req,res,next)=>{
+    try {res.json(await storageReport(options.repo,options.project));} catch(e){next(e);}
+  });
+  router.get('/storage/projects',async(_req,res,next)=>{
+    try {res.json(await siblingProjects(options.project));} catch(e){next(e);}
+  });
+  router.post('/storage',async(req,res,next)=>{
+    try {
+      if (typeof req.body?.planToken!=='string' || !/^[a-f0-9]{64}$/.test(req.body.planToken) ||
+          Object.keys(req.body).length!==1) throw Error('请刷新存储清单后再确认');
+      res.json(await clean(req.body.planToken));
+    } catch(e){next(e);}
+  });
   router.get('/task',(_req,res)=>res.json({task,busy:reserved}));
   router.get('/',async(_req,res,next)=>{try{res.json({directory,items:await list(),task,busy:reserved});}catch(e){next(e);}});
   router.post('/:operation',async(req,res,next)=>{
@@ -61,5 +85,5 @@ export function checkpointRoutes(options:{repo:string;project:string;directory?:
       res.json({task,busy:true});
     }catch(e){reserved=false;next(e);}
   });
-  return Object.assign(router,{isBusy:()=>reserved,waitForIdle:async()=>{await pending;}});
+  return Object.assign(router,{autoClean:()=>clean(),isBusy:()=>reserved,waitForIdle:async()=>{await pending;}});
 }

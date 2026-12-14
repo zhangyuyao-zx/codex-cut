@@ -1,7 +1,8 @@
+import {ephemeralBundle, withRenderWorkspace} from './render-storage';
 import {Router} from 'express';
 import {creativeRuntimeAliases,creativeRuntimeCapabilities,resolveCreativeDependencies,creativeRenderOptions} from './creative-runtime-dependencies';
-import {createWriteStream} from 'node:fs';
-import {mkdir,readFile,writeFile,copyFile,rm} from 'node:fs/promises';
+import {createWriteStream,constants} from 'node:fs';
+import {mkdir,readFile,writeFile,copyFile,rename,rm} from 'node:fs/promises';
 import {pipeline} from 'node:stream/promises';
 import {createReadStream} from 'node:fs';
 import {Transform} from 'node:stream';
@@ -164,21 +165,27 @@ export async function createVisualLibraryService(root:string,directory:string){
     try{await mkdir(folder,{recursive:true});await store.addPreview(member,preview);}catch(e){active=null;task.release();throw e;}
     void(async()=>{
       try{
-        task.check();const {bundle}=await import('@remotion/bundler'),{selectComposition,renderMedia,makeCancelSignal}=await import('@remotion/renderer');
-        if(media)await copyFile(media,path.join(folder,'source.mp4'));
-        const materials=[];for(const m of materialInputs){const name='slot-'+m.id+path.extname(m.file).toLowerCase();await copyFile(m.file,path.join(folder,name));materials.push({id:m.id,src:name,kind:m.kind,startFrame:m.startFrame??0});}
-        const from=ref&&asset.source.kind==='reference'&&kind==='reference'?Math.floor(asset.source.startMs*30/1000):0;
-        if(ref&&from+durationFrames>Math.floor(ref.durationMs*30/1000))throw Error('参考素材时长不足，请缩短预览区间');
-        const scene={id:asset.id,title:asset.name,parameters:values,from,duration:durationFrames,words:[],beats:asset.cues.filter(c=>cueFrames[c.id]!==undefined).map(c=>({wordId:c.id,label:c.id,frame:cueFrames[c.id]})),materials,mediaSrc:media?'source.mp4':''};
-        const entry=path.join(folder,'entry.tsx');
-        await writeFile(entry,`import React from 'react';import {AbsoluteFill,Composition,registerRoot} from 'remotion';import {VisualAsset} from ${JSON.stringify(modulePath)};const Preview=(props)=><AbsoluteFill style={{background:${JSON.stringify(asset.mount==='OBJECT'?asset.previewBackground:'transparent')}}}><VisualAsset {...props}/></AbsoluteFill>;registerRoot(()=> <Composition id="Preview" component={Preview} width={1920} height={1080} fps={30} durationInFrames={${durationFrames}} defaultProps={${JSON.stringify(scene)}}/>);`);
-        const aliases=await creativeRuntimeAliases(root);
-        const serveUrl=await bundle({entryPoint:entry,publicDir:folder,webpackOverride:config=>({...config,resolve:{...config.resolve,alias:{...config.resolve?.alias,...Object.fromEntries(Object.entries(aliases).map(([name,entry])=>[name+'$',entry]))}}}),onProgress:()=>task.check()});task.check();
-        const runtime={...remotionRuntime(root),...creativeRenderOptions([asset.dependencies])},composition=await selectComposition({serveUrl,id:'Preview',...runtime});
-        const cancellation=makeCancelSignal();task.signal.addEventListener('abort',()=>cancellation.cancel(),{once:true});
-        await renderMedia({serveUrl,composition,codec:'h264',outputLocation:path.join(folder,'review.mp4'),concurrency:2,muted:true,cancelSignal:cancellation.cancelSignal,...runtime,onProgress:p=>{if(p.progress-preview.progress>=0.1){preview.progress=p.progress;void store.updatePreview(member,id,{progress:p.progress}).catch(()=>undefined);}}});
-        task.check();if((await store.getAsset(member)).sourceHash!==asset.sourceHash)throw Error('源码已变化，本次结果未发布');
-        await store.verifyAsset(asset);if((await resolveCreativeDependencies(asset.dependencies,root)).fingerprint!==dependencyRuntime.fingerprint)throw Error('动画依赖运行时已变化，请重新生成预览');await store.updatePreview(member,id,{status:'done',progress:1,outputHash:await fileHash(path.join(folder,'review.mp4'))});
+        await withRenderWorkspace(path.dirname(directory), async scratch => {
+          task.check();const {bundle}=await import('@remotion/bundler'),{selectComposition,renderMedia,makeCancelSignal}=await import('@remotion/renderer');
+          const publicDir=path.join(scratch,'media');await mkdir(publicDir);
+          if(media)await copyFile(media,path.join(publicDir,'source.mp4'),constants.COPYFILE_FICLONE);
+          const materials=[];for(const m of materialInputs){const name='slot-'+m.id+path.extname(m.file).toLowerCase();await copyFile(m.file,path.join(publicDir,name),constants.COPYFILE_FICLONE);materials.push({id:m.id,src:name,kind:m.kind,startFrame:m.startFrame??0});}
+          const from=ref&&asset.source.kind==='reference'&&kind==='reference'?Math.floor(asset.source.startMs*30/1000):0;
+          if(ref&&from+durationFrames>Math.floor(ref.durationMs*30/1000))throw Error('参考素材时长不足，请缩短预览区间');
+          const scene={id:asset.id,title:asset.name,parameters:values,from,duration:durationFrames,words:[],beats:asset.cues.filter(c=>cueFrames[c.id]!==undefined).map(c=>({wordId:c.id,label:c.id,frame:cueFrames[c.id]})),materials,mediaSrc:media?'source.mp4':''};
+          const entry=path.join(scratch,'entry.tsx');
+          await writeFile(entry,`import React from 'react';import {AbsoluteFill,Composition,registerRoot} from 'remotion';import {VisualAsset} from ${JSON.stringify(modulePath)};const Preview=(props)=><AbsoluteFill style={{background:${JSON.stringify(asset.mount==='OBJECT'?asset.previewBackground:'transparent')}}}><VisualAsset {...props}/></AbsoluteFill>;registerRoot(()=> <Composition id="Preview" component={Preview} width={1920} height={1080} fps={30} durationInFrames={${durationFrames}} defaultProps={${JSON.stringify(scene)}}/>);`);
+          const aliases=await creativeRuntimeAliases(root);
+          const serveUrl=await bundle({...ephemeralBundle(scratch),entryPoint:entry,publicDir,webpackOverride:config=>({...config,resolve:{...config.resolve,alias:{...config.resolve?.alias,...Object.fromEntries(Object.entries(aliases).map(([name,entry])=>[name+'$',entry]))}}}),onProgress:()=>task.check()});task.check();
+          const runtime={...remotionRuntime(root),...creativeRenderOptions([asset.dependencies])},composition=await selectComposition({serveUrl,id:'Preview',...runtime});
+          const cancellation=makeCancelSignal();task.signal.addEventListener('abort',()=>cancellation.cancel(),{once:true});
+          await renderMedia({serveUrl,composition,codec:'h264',outputLocation:path.join(scratch,'review.mp4'),concurrency:2,muted:true,cancelSignal:cancellation.cancelSignal,...runtime,onProgress:p=>{if(p.progress-preview.progress>=0.1){preview.progress=p.progress;void store.updatePreview(member,id,{progress:p.progress}).catch(()=>undefined);}}});
+          task.check();if((await store.getAsset(member)).sourceHash!==asset.sourceHash)throw Error('源码已变化，本次结果未发布');
+          await store.verifyAsset(asset);if((await resolveCreativeDependencies(asset.dependencies,root)).fingerprint!==dependencyRuntime.fingerprint)throw Error('动画依赖运行时已变化，请重新生成预览');const outputHash=await fileHash(path.join(scratch,'review.mp4'));
+          task.check();
+          await rename(path.join(scratch,'review.mp4'),path.join(folder,'review.mp4'));
+          await store.updatePreview(member,id,{status:'done',progress:1,outputHash});
+        });
       }catch(error){await store.updatePreview(member,id,{status:task.signal.aborted?'cancelled':'failed',error:task.signal.aborted?'已取消，可重新生成':(error as Error).message});}
       finally{active=null;task.release();}
     })();return id;
@@ -193,11 +200,20 @@ export async function createVisualLibraryService(root:string,directory:string){
       const file=await regularWithin(store.dir,'previews',preview.id,'review.mp4');if(await fileHash(file)!==preview.outputHash)throw Error('成员样片已变化，请重新渲染：'+asset.name);
       clips.push({file,id:asset.id,version:asset.version,sourceHash:asset.sourceHash,previewId:preview.id,...runtime.fingerprint?{dependencyFingerprint:runtime.fingerprint}:{}});}
     const task=lane.reserve();active={id:task.id,kind:'pack',subject:memberKey(member)};lastTaskError=undefined;
-    void(async()=>{try{const folder=path.join(store.dir,'previews',task.id);await mkdir(folder,{recursive:true});
-      // All inputs are generated 1080p30 clips. Copy into controlled paths so the concat file never contains user text.
-      for(let i=0;i<clips.length;i++)await copyFile(clips[i].file,path.join(folder,'clip-'+i+'.mp4'));
-      await writeFile(path.join(folder,'concat.txt'),clips.map((_,i)=>"file 'clip-"+i+".mp4'").join('\n'));
-      await exec(runtimeCommand('ffmpeg'),['-v','error','-y','-f','concat','-safe','1','-i',path.join(folder,'concat.txt'),'-c','copy','-movflags','+faststart',path.join(folder,'review.mp4')],{signal:task.signal,maxBuffer:1024*1024});task.check();
+    void(async()=>{try{
+      const folder=path.join(store.dir,'previews',task.id);
+      await withRenderWorkspace(path.dirname(directory),async scratch=>{
+        // Keep user paths out of ffmpeg's concat list. Only the completed preview is published.
+        for (let i=0;i<clips.length;i++) {
+          task.check();
+          await copyFile(clips[i].file,path.join(scratch,'clip-'+i+'.mp4'),constants.COPYFILE_FICLONE);
+        }
+        await writeFile(path.join(scratch,'concat.txt'),clips.map((_,i)=>"file 'clip-"+i+".mp4'").join('\n'));
+        await exec(runtimeCommand('ffmpeg'),['-v','error','-y','-f','concat','-safe','1','-i',path.join(scratch,'concat.txt'),'-c','copy','-movflags','+faststart',path.join(scratch,'review.mp4')],{signal:task.signal,maxBuffer:1024*1024});
+        task.check();
+        await mkdir(folder,{recursive:true});
+        await rename(path.join(scratch,'review.mp4'),path.join(folder,'review.mp4'));
+      });
       await store.saveDemonstration(member,{id:task.id,url:'/api/visual-library/media/previews/'+task.id+'/review.mp4',outputHash:await fileHash(path.join(folder,'review.mp4')),createdAt:new Date().toISOString(),members:clips.map(({file,...m})=>m)});
     }catch(error){lastTaskError=task.signal.aborted?'风格包演示已取消':(error as Error).message;}finally{active=null;task.release();}})();res.json({...await response(),jobId:task.id});
   }));

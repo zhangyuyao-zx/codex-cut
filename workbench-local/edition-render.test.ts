@@ -1,5 +1,6 @@
 import {expect,it} from 'vitest';
-import {mkdtemp,mkdir,writeFile,readFile,rm,copyFile} from 'node:fs/promises';
+import {ephemeralBundle,withRenderWorkspace,workRoot} from './render-storage';
+import {mkdtemp,mkdir,writeFile,readFile,rm,copyFile,readdir} from 'node:fs/promises';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {promisify} from 'node:util';
@@ -21,9 +22,13 @@ it.skipIf(!remotionRuntime(process.cwd()).browserExecutable)('renders actual hor
     const settings=editionSettingsSchema.parse({format,presentation:format==='landscape'?'presenter':'faceless',scenes:[{sceneId:'scene'}]});
     const props={duration:6,mediaSrc:'source.mp4',componentLayers:[],scenePrograms:[scene],edition:{settings,timing:[{sceneId:'scene',from:0,duration:6,sourceFrom:0,sourceDuration:6}]}};
     const entry=path.join(dir,format+'.tsx');await writeFile(entry,editionCompositionSource(root,props,'','',`import {EditableExplainer} from ${JSON.stringify(modulePath)};`,'EditableExplainer'));
-    const serveUrl=await bundle({entryPoint:entry,publicDir,webpackOverride:config=>({...config,resolve:{...config.resolve,extensionAlias:{...config.resolve?.extensionAlias,'.js':['.js','.ts','.tsx']},modules:[path.join(root,'node_modules'),...(config.resolve?.modules??[])]}})});
-    const runtime=remotionRuntime(root),composition=await selectComposition({serveUrl,id:'Production',inputProps:props,...runtime});expect({width:composition.width,height:composition.height}).toEqual(editionDimensions(format));
-    const file=path.join(dir,format+'.mp4');await renderMedia({serveUrl,composition,inputProps:props,codec:'h264',muted:true,outputLocation:file,concurrency:1,...runtime});
+    const file=path.join(dir,format+'.mp4');
+    await withRenderWorkspace(dir,async scratch=>{
+      const serveUrl=await bundle({...ephemeralBundle(scratch),entryPoint:entry,publicDir,webpackOverride:config=>({...config,resolve:{...config.resolve,extensionAlias:{...config.resolve?.extensionAlias,'.js':['.js','.ts','.tsx']},modules:[path.join(root,'node_modules'),...(config.resolve?.modules??[])]}})});
+      const runtime=remotionRuntime(root),composition=await selectComposition({serveUrl,id:'Production',inputProps:props,...runtime});expect({width:composition.width,height:composition.height}).toEqual(editionDimensions(format));
+      await renderMedia({serveUrl,composition,inputProps:props,codec:'h264',muted:true,outputLocation:file,concurrency:1,...runtime});
+    });
+    expect(await readdir(path.join(dir,workRoot))).toEqual([]);
     const{stdout}=await exec(runtimeCommand('ffprobe'),['-v','error','-show_entries','stream=width,height,nb_frames','-of','json',file]);expect(JSON.parse(stdout).streams[0]).toMatchObject({...editionDimensions(format),nb_frames:'6'});
     if(process.env.EDITION_EVIDENCE_DIR){await mkdir(process.env.EDITION_EVIDENCE_DIR,{recursive:true});await copyFile(file,path.join(process.env.EDITION_EVIDENCE_DIR,format+'.mp4'));await exec(runtimeCommand('ffmpeg'),['-y','-v','error','-i',file,'-frames:v','1',path.join(process.env.EDITION_EVIDENCE_DIR,format+'.png')]);}
   }

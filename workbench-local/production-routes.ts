@@ -1,3 +1,4 @@
+import {withRenderWorkspace, ephemeralBundle, publishRender} from './render-storage';
 import {createProductionAuthoringGate} from './production-authoring';
 import {z} from 'zod';
 import {importSoundtrack,verifySoundtrack,copySoundtrack,productionAudioArgs} from './production-soundtrack';
@@ -1537,7 +1538,7 @@ export async function productionRoutes(
         c.segmentReviews,
         Math.round((c.resolved.durationMs * 30) / 1000),
       );
-      const runDir = resolve(dir, "renders", randomUUID());
+      const runId = randomUUID();
       const task: any = {
         id: ticket.id,
         sourceAssetUrl: c.cut.asset?.url,
@@ -1566,48 +1567,53 @@ export async function productionRoutes(
       ticket = undefined;
       void (async () => {
         try {
-          await mkdir(runDir, { recursive: true });
-          await writeFile(
-            resolve(runDir, "snapshot.json"),
-            JSON.stringify(
-              {
-                plan: c.plan,
-                cut: c.cut,
-                props: c.props,
-                renderInputs:c.renderInputs,
-                runtimeIdentity:c.runtimeIdentity,
-                soundtrack:c.plan.soundtrack??null,
-                key: c.key,
-                segments: clips,
+          const result = await withRenderWorkspace(projectDir, async scratch => {
+            const runDir = resolve(scratch, runId);
+            await mkdir(runDir);
+            await writeFile(
+              resolve(runDir, "snapshot.json"),
+              JSON.stringify(
+                {
+                  plan: c.plan,
+                  cut: c.cut,
+                  props: c.props,
+                  renderInputs:c.renderInputs,
+                  runtimeIdentity:c.runtimeIdentity,
+                  soundtrack:c.plan.soundtrack??null,
+                  key: c.key,
+                  segments: clips,
+                },
+                null,
+                2,
+              ),
+            );
+            const assembled = await assembleSegmentPictures({
+              productionDir: dir,
+              runDir, scratch,
+              source: resolve(projectDir, "cut", basename(c.cut.preview!.provenance?.renderSource?.url||c.cut.preview!.url)),
+              sourceHash: c.cut.preview!.provenance?.renderSource?.contentHash||c.cut.preview!.provenance?.contentHash,
+              encodeSourceAudio:!!c.cut.preview!.provenance?.renderSource,
+              ...(c.plan.soundtrack?{soundtrack:{productionDir:dir,metadata:c.plan.soundtrack,cutRevision:c.cut.revision}}:{}),
+              clips,
+              duration: task.end,
+              signal: owned.signal,
+              stage: (stage) => {
+                task.stage = stage;
+                events.task(job,sampleJob);
               },
-              null,
-              2,
-            ),
-          );
-          const result = await assembleSegmentPictures({
-            productionDir: dir,
-            runDir,
-            source: resolve(projectDir, "cut", basename(c.cut.preview!.provenance?.renderSource?.url||c.cut.preview!.url)),
-            sourceHash: c.cut.preview!.provenance?.renderSource?.contentHash||c.cut.preview!.provenance?.contentHash,
-            encodeSourceAudio:!!c.cut.preview!.provenance?.renderSource,
-            ...(c.plan.soundtrack?{soundtrack:{productionDir:dir,metadata:c.plan.soundtrack,cutRevision:c.cut.revision}}:{}),
-            clips,
-            duration: task.end,
-            signal: owned.signal,
-            stage: (stage) => {
-              task.stage = stage;
-              events.task(job,sampleJob);
-            },
+            });
+            owned.check();
+            await assertTaskCurrent(task);
+            owned.check();
+            await publishRender(dir, runDir, undefined, owned.signal);
+            return assembled;
           });
-          owned.check();
-          await assertTaskCurrent(task);
-          owned.check();
           Object.assign(task, {
             status: "done",
             progress: 1,
             pictureHash: result.pictureHash,
             url:
-              "/production-media/renders/" + basename(runDir) + "/review.mp4",
+              "/production-media/renders/" + runId + "/review.mp4",
           });
           lastGood = { ...task };
           await persistState("last-good-render.json", lastGood);
@@ -1716,6 +1722,15 @@ export async function productionRoutes(
     persist: () => Promise<any>,
     ticket: ReturnType<RenderLane["reserve"]>,
   ) {
+    return withRenderWorkspace(projectDir, scratch => renderInWorkspace(c, task, persist, ticket, scratch));
+  }
+  async function renderInWorkspace(
+    c: Awaited<ReturnType<typeof context>>,
+    task: any,
+    persist: () => Promise<any>,
+    ticket: ReturnType<RenderLane["reserve"]>,
+    scratch: string,
+  ) {
     ticket.check();
     const runExec = (async (
       file: string,
@@ -1734,9 +1749,9 @@ export async function productionRoutes(
         throw e;
       }
     }) as typeof exec;
-    const runDir = resolve(dir, "renders", randomUUID()),
-      publicDir = resolve(runDir, "media");
-    await mkdir(publicDir, { recursive: true });
+    const runDir = resolve(scratch, randomUUID()), publicDir = resolve(scratch, "media");
+    await mkdir(runDir);
+    await mkdir(publicDir);
     const renderSource=c.cut.preview!.provenance?.renderSource;
     const sourceName=renderSource?'source.mkv':'source.mp4';
     await copyFile(
@@ -1809,6 +1824,7 @@ export async function productionRoutes(
       await copyFile(
         resolve(assets, r.fileName),
         resolve(publicDir, r.fileName),
+        constants.COPYFILE_FICLONE,
       );
       const expected=c.renderInputs.find(x=>x.sceneId===r.sceneId&&x.role==='material:'+r.id)?.sha256;
       if(!expected||await fileDigest(resolve(publicDir,r.fileName))!==expected)
@@ -1840,7 +1856,7 @@ export async function productionRoutes(
       for (const media of layer.mediaSources || []) {
         if (media.assetId) {
           const asset = await componentAssets.resolve(media.assetId);
-          await copyFile(asset.path, resolve(publicDir, media.src));
+          await copyFile(asset.path, resolve(publicDir, media.src), constants.COPYFILE_FICLONE);
           const expected=c.renderInputs.find(x=>x.role==='component:'+layer.id+':'+media.assetId)?.sha256;
           if(!expected||await fileDigest(resolve(publicDir,media.src))!==expected)
             throw Error('组件素材在准备渲染期间发生变化，请刷新后重新生成');
@@ -1888,6 +1904,7 @@ export async function productionRoutes(
     );
     if (props.componentLayers?.length || props.scenePrograms?.length) {
       await cp(resolve(root, "public"), publicDir, {
+        mode: constants.COPYFILE_FICLONE,
         recursive: true,
         force: false,
       });
@@ -1935,7 +1952,7 @@ export async function productionRoutes(
     events.task(job,sampleJob);
     const creativeAliases=await creativeRuntimeAliases(root);
     const serveUrl = await bundle({
-      outDir: resolve(runDir, "bundle"),
+      ...ephemeralBundle(scratch),
       webpackOverride: (config) => ({
         ...config,
         resolve: {
@@ -1964,7 +1981,7 @@ export async function productionRoutes(
     ticket.check();
     if(task.kind==='storyboard-still'){
       await renderStill({serveUrl,composition,inputProps:props,frame:task.frame,output:resolve(runDir,'storyboard.png'),...runtime});
-      await task.checkCurrent();ticket.check();task.stillFile=resolve(runDir,'storyboard.png');return;
+      await task.checkCurrent();ticket.check();task.stillFile=resolve(await publishRender(dir,runDir,undefined,ticket.signal),'storyboard.png');return;
     }
     task.stage = "渲染画面";
     events.task(job,sampleJob);
@@ -2022,13 +2039,15 @@ export async function productionRoutes(
     if(task.kind==='storyboard-still'||task.kind==='edition')await task.checkCurrent();
     else await assertTaskCurrent(task);
     ticket.check();
+    if (task.kind==='edition') task.sha256=await fileDigest(resolve(runDir,'review.mp4'));
+    ticket.check();
+    await publishRender(dir, runDir, task.sceneId && task.kind!=='edition' ? task.id : undefined, ticket.signal);
     Object.assign(task, {
       pictureHash,
       status: "done",
       progress: 1,
       url: "/production-media/renders/" + basename(runDir) + "/review.mp4",
     });
-    if (task.kind==='edition')task.sha256=await fileDigest(resolve(runDir,'review.mp4'));
     if (!task.sceneId&&task.kind!=='edition') {
       lastGood = { ...task };
       await persistState("last-good-render.json", lastGood);
@@ -2045,7 +2064,7 @@ export async function productionRoutes(
       return lane.stop();
     },
     assertCheckpointReady: async () => {
-      if (lane.isBusy()) throw Error('包装正在生成，请完成后再备份');
+      if (lane.isBusy()) throw Error('包装正在生成，请完成后再试');
       if ((await selectionStore.get()).hasUnsavedChanges) throw Error('当前画面还有未保存修改，请先保存');
     },
   });

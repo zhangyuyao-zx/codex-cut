@@ -1,3 +1,4 @@
+import {legacyScratch} from './render-storage';
 import {createHash, randomUUID} from "node:crypto";
 import {createReadStream, createWriteStream} from "node:fs";
 import {
@@ -443,6 +444,17 @@ async function collect(root: string, sub: string, out: SourceFile[], kind: Sourc
   const file = path.resolve(root, sub);
   const info = await lstat(file, {bigint: true});
   if (info.isSymbolicLink()) fail(`快照拒绝软链接，请先将素材复制到工程：${sub}`);
+  // Exclude staging only for a recognized generated run. Keep ambiguous legacy folders.
+  if (kind === 'project' && legacyScratch(sub) &&
+      (path.basename(sub)==='concat.txt' ? info.isFile() : info.isDirectory())) {
+    const snapshot=path.join(path.dirname(file),'snapshot.json');
+    if (await exists(snapshot) && (await lstat(snapshot)).isFile()) {
+      try {
+        const data=JSON.parse(await readFile(snapshot,'utf8'));
+        if (Array.isArray(data?.plan?.scenes) && Number.isInteger(data?.cut?.revision)) return;
+      } catch { /* Keep the entire directory if its origin is unclear. */ }
+    }
+  }
   if (info.isDirectory()) {
     for (const name of (await readdir(file)).sort()) {
       if (!EXCLUDED.has(name)) await collect(root, path.join(sub, name), out, kind);

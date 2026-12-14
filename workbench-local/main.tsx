@@ -9,6 +9,7 @@ import {Production} from './Production';
 import {Roughcut} from './Roughcut';
 import {DirectorDesk} from './DirectorDesk';
 import {CheckpointPanel} from './CheckpointPanel';
+import {StoragePanel} from './StoragePanel';
 
 type Workspace='cut'|'production'|'library'|'director';
 function App(){
@@ -26,6 +27,7 @@ function App(){
   const [productionDirty,setProductionDirty]=useState(false),[cutDirty,setCutDirty]=useState(false),[libraryDirty,setLibraryDirty]=useState(false);
   const [resourceBusy,setResourceBusy]=useState(false);
   const [ready,setReady]=useState(false),[error,setError]=useState(''),[checkpointOpen,setCheckpointOpen]=useState(false),[checkpointSupport,setCheckpointSupport]=useState(false);
+  const [storageOpen,setStorageOpen]=useState(false),[storageSupport,setStorageSupport]=useState(false);
   const token=useRef('');
   const hasDraft=productionDirty||cutDirty||libraryDirty;
   const navigationBlocked=hasDraft||resourceBusy;
@@ -36,7 +38,7 @@ function App(){
   }
   useEffect(()=>{
     let alive=true;
-    void api('bootstrap').then(data=>{if(!alive)return;token.current=data.token;setCheckpointSupport(data.capabilities?.checkpoints===true);setReady(true);}).catch(e=>{if(alive)setError(e.message);});
+    void api('bootstrap').then(data=>{if(!alive)return;token.current=data.token;setCheckpointSupport(data.capabilities?.checkpoints===true);setStorageSupport(data.capabilities?.storage===true);setReady(true);}).catch(e=>{if(alive)setError(e.message);});
     return()=>{alive=false;};
   },[]);
   if(!ready)return <div className="loading">{error||'正在打开工作台…'}</div>;
@@ -51,10 +53,13 @@ function App(){
         <button className="shell-icon" title={rightCollapsed?'展开属性面板':'收起属性面板'} aria-label="切换属性栏" aria-pressed={!rightCollapsed} onClick={()=>{if(rightCollapsed&&window.innerWidth<760)setLeftCollapsed(true);setRightCollapsed(!rightCollapsed);}}><ChromeIcon kind="right"/></button>
         <details className="appearance-menu" onKeyDown={e=>{if(e.key==='Escape')e.currentTarget.open=false;}}><summary title="外观与工具" aria-label="外观与工具"><ChromeIcon kind="glass"/></summary><div className="appearance-popover">
           <b>工作台外观</b><label><input type="checkbox" checked={solid} onChange={e=>setSolid(e.target.checked)}/>减少透明度</label><p>仅改变工作台，不影响成片。</p>
-          {checkpointSupport&&<div className="checkpoint-menu-entry"><b>工程</b><button disabled={navigationBlocked} onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');setCheckpointOpen(true);}}>备份与恢复</button></div>}
+          {checkpointSupport&&<div className="checkpoint-menu-entry"><b>工程</b><button disabled={navigationBlocked} onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');setCheckpointOpen(true);}}>备份与恢复</button>
+            {storageSupport&&<button disabled={navigationBlocked} onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');setStorageOpen(true);}}>存储管理</button>}
+          </div>}
         </div></details>
       </div>
     </header>
+    {storageOpen&&<StoragePanel api={api} hasDraft={hasDraft} onClose={()=>setStorageOpen(false)}/>}
     {checkpointOpen&&<CheckpointPanel api={api} hasDraft={hasDraft} onClose={()=>setCheckpointOpen(false)}/>}
     {mode==='director'?<DirectorDesk api={api} token={token.current} onDirty={setProductionDirty} onStudio={()=>setMode('production')}/>:mode==='library'?<VisualLibrary api={api} onDirtyChange={setLibraryDirty} onBusyChange={setResourceBusy} onOpenScene={()=>setMode('production')}/>:mode==='production'?<Production api={api} token={token.current} onDirtyChange={setProductionDirty}/>:<Roughcut api={api} token={token.current} onDirtyChange={setCutDirty}/>}
   </div>;
